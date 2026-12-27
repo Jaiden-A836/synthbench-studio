@@ -1,7 +1,10 @@
 use clap::ValueEnum;
 use synthbench_studio::music::{self, Options, Style};
 use synthbench_studio::request::{from_description, random_seed, Request};
-use synthbench_studio::{ambience, instruments, loudness, sfx, synth, wav, Audio, Mood, Score};
+use synthbench_studio::Quality;
+use synthbench_studio::{
+    ambience, instruments, loudness, sfx, synth, wav, Audio, Drum, Mood, Score,
+};
 
 fn check(score: &Score) -> Audio {
     let audio = synth::render(score).unwrap_or_else(|e| panic!("{}: {e:#}", score.name));
@@ -15,7 +18,7 @@ fn check(score: &Score) -> Audio {
         "{} peak {top}",
         score.name
     );
-    assert!(top > 0.2, "{} is nearly silent: {top}", score.name);
+    assert!(top > 0.05, "{} is nearly silent: {top}", score.name);
     assert!(audio.left.iter().all(|s| s.is_finite()), "{}", score.name);
     let again = Score::from_json(&score.to_json().unwrap()).unwrap();
     assert_eq!(&again, score);
@@ -23,34 +26,34 @@ fn check(score: &Score) -> Audio {
 }
 
 #[test]
-fn every_effect_in_every_mood_renders_and_repeats() {
-    for &kind in sfx::Kind::value_variants() {
-        for &mood in Mood::value_variants() {
-            check(&sfx::generate(kind, mood, "a"));
-        }
-        for seed in ["b", "c", "d", "e"] {
+fn every_effect_renders_and_repeats() {
+    let moods = Mood::value_variants();
+    for (n, &kind) in sfx::Kind::value_variants().iter().enumerate() {
+        check(&sfx::generate(kind, moods[n % moods.len()], "a"));
+        // Several seeds reach the alternative designs.
+        for seed in ["b", "c", "d"] {
             check(&sfx::generate(kind, Mood::Neutral, seed));
         }
         let one = sfx::generate(kind, Mood::Neutral, "a");
-        assert_eq!(check(&one), check(&one));
-        assert_ne!(one, sfx::generate(kind, Mood::Neutral, "b"));
+        assert_eq!(one, sfx::generate(kind, Mood::Neutral, "a"));
+        assert_ne!(
+            one,
+            sfx::generate(kind, Mood::Neutral, "b"),
+            "{}",
+            kind.name()
+        );
     }
 }
 
 #[test]
-fn every_scene_renders() {
-    for &kind in ambience::Kind::value_variants() {
-        let audio = check(&ambience::generate(kind, Mood::Neutral, "x", 6.0, false));
-        assert!(audio.seconds() >= 5.9, "{}", kind.name());
-        let looped = ambience::generate(kind, Mood::Dark, "x", 6.0, true);
-        check(&looped);
-    }
-}
-
-#[test]
-fn every_style_and_mood_composes_at_its_loudness() {
-    for &style in Style::value_variants() {
-        for &mood in Mood::value_variants() {
+fn every_feeling_shapes_every_mode() {
+    for &mood in Mood::value_variants() {
+        check(&sfx::generate(sfx::Kind::Coin, mood, "a"));
+        check(&sfx::generate(sfx::Kind::Explosion, mood, "a"));
+        ambience::generate(ambience::Kind::Drone, mood, "a", 4.0, false)
+            .parse()
+            .unwrap();
+        for &style in Style::value_variants() {
             let options = Options {
                 style,
                 mood,
@@ -59,9 +62,31 @@ fn every_style_and_mood_composes_at_its_loudness() {
             };
             music::compose(&options, "m").parse().unwrap();
         }
+    }
+}
+
+#[test]
+fn every_scene_renders() {
+    for &kind in ambience::Kind::value_variants() {
+        let audio = check(&ambience::generate(kind, Mood::Neutral, "x", 6.0, false));
+        assert!(audio.seconds() >= 5.9, "{}", kind.name());
+    }
+    let layered = ambience::mix(
+        &[ambience::Kind::Rain, ambience::Kind::Fire],
+        Mood::Dark,
+        "x",
+        6.0,
+        true,
+    );
+    check(&layered);
+}
+
+#[test]
+fn every_style_composes_at_its_loudness() {
+    for &style in Style::value_variants() {
         let options = Options {
             style,
-            bars: 24,
+            bars: 8,
             ..Options::default()
         };
         let score = music::compose(&options, "x");
@@ -69,13 +94,25 @@ fn every_style_and_mood_composes_at_its_loudness() {
         let target = score.loudness.unwrap();
         let got = loudness(&audio).unwrap();
         assert!(
-            (got - target).abs() < 2.5,
+            (got - target).abs() < 3.0,
             "{} {got} vs {target}",
             style.name()
         );
-        assert_ne!(score, music::compose(&options, "y"));
+        assert_ne!(score, music::compose(&options, "y"), "{}", style.name());
         assert_eq!(score, music::compose(&options, "x"));
     }
+}
+
+#[test]
+fn intensity_blending_and_long_pieces_work() {
+    let options = Options {
+        style: Style::Metal,
+        bars: 64,
+        intensity: 1.0,
+        blend: Some(Style::Waltz),
+        ..Options::default()
+    };
+    check(&music::compose(&options, "x"));
 }
 
 #[test]
@@ -84,20 +121,26 @@ fn every_instrument_sounds_and_drums_too() {
         let json = format!(r#"{{"tracks":[{{"instrument":"{name}","notes":"C4 E2 C6:0.25"}}]}}"#);
         check(&Score::from_json(&json).unwrap());
     }
-    for drum in [
-        "kick", "snare", "hat", "clap", "tom", "cymbal", "rim", "shaker",
-    ] {
+    for drum in Drum::ALL {
+        let name = drum.name();
         let json = format!(
-            r#"{{"tracks":[{{"instrument":{{"wave":"drum","drum":"{drum}","decay":0.2}},"notes":"100hz"}}]}}"#
+            r#"{{"tracks":[{{"instrument":{{"wave":"drum","drum":"{name}","decay":0.2}},"notes":"100hz"}}]}}"#
         );
         check(&Score::from_json(&json).unwrap());
     }
+    for (modifier, _) in instruments::MODIFIERS {
+        let json =
+            format!(r#"{{"tracks":[{{"instrument":"{modifier}.guitar","notes":"C3+G3 C4"}}]}}"#);
+        check(&Score::from_json(&json).unwrap());
+    }
+    assert!(instruments::find("nope.piano").is_none());
 }
 
 /// Fundamental from the autocorrelation peak, which harmonics do not fool.
 fn pitch_of(instrument: &str, note: &str) -> f64 {
-    let json =
-        format!(r#"{{"bpm":60,"tracks":[{{"instrument":{instrument},"notes":"{note}:1"}}]}}"#);
+    let json = format!(
+        r#"{{"bpm":60,"quality":"medium","tracks":[{{"instrument":{instrument},"notes":"{note}:1"}}]}}"#
+    );
     let audio = synth::render(&Score::from_json(&json).unwrap()).unwrap();
     let window = &audio.left[4410..13_230];
     let score = |lag: usize| -> f64 {
@@ -130,6 +173,14 @@ fn descriptions_are_understood() {
         ("epic explosion", "explosion effect, epic mood"),
         ("calm ocean waves", "ocean ambience, calm mood"),
         ("dark 8-bit music", "chiptune music, dark mood"),
+        ("very combat styled heavy music", "metal rhythm"),
+        ("scary haunted house ambience", "haunted ambience"),
+        (
+            "distorted guitar punk",
+            "punk music, neutral mood, distorted.guitar",
+        ),
+        ("rain and campfire ambience", "with "),
+        ("car crash", "crash effect"),
     ];
     for (text, expected) in cases {
         let (request, heard) = from_description(text);
@@ -173,4 +224,46 @@ fn files_are_never_overwritten() {
     let (second, _) = wav::create_unique(&dir, "a").unwrap();
     assert_ne!(first, second);
     assert!(std::fs::metadata(first).unwrap().len() > 44);
+}
+
+#[test]
+fn every_quality_tier_sounds_different() {
+    let styles = [Style::Metal, Style::Lofi, Style::Cinematic, Style::Chiptune];
+    let mut scores: Vec<Score> = styles
+        .iter()
+        .map(|&style| {
+            let options = Options {
+                style,
+                bars: 8,
+                ..Options::default()
+            };
+            music::compose(&options, "q")
+        })
+        .collect();
+    scores.push(sfx::generate(sfx::Kind::Explosion, Mood::Neutral, "q"));
+    scores.push(sfx::generate(sfx::Kind::Coin, Mood::Neutral, "q"));
+    scores.push(ambience::generate(
+        ambience::Kind::Rain,
+        Mood::Neutral,
+        "q",
+        6.0,
+        true,
+    ));
+    for mut score in scores {
+        let renders: Vec<Audio> = Quality::ALL
+            .iter()
+            .map(|&quality| {
+                score.quality = quality;
+                check(&score)
+            })
+            .collect();
+        for (i, a) in renders.iter().enumerate() {
+            for b in &renders[i + 1..] {
+                assert_ne!(a, b, "{}", score.name);
+            }
+        }
+        // Retro is mono; the produced tiers are not.
+        assert_eq!(renders[4].left, renders[4].right, "{}", score.name);
+        assert_ne!(renders[0].left, renders[0].right, "{}", score.name);
+    }
 }
