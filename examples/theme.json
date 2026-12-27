@@ -1,0 +1,27 @@
+{
+  "name": "theme",
+  "bpm": 112,
+  "tracks": [
+    {
+      "instrument": { "wave": "square", "duty": 0.25 },
+      "notes": "E5:0.5 G5:0.5 A5 G5 E5 | D5:0.5 E5:0.5 G5 E5:2",
+      "gain": 0.5,
+      "pan": 0.2,
+      "repeat": 2
+    },
+    {
+      "instrument": { "wave": "saw", "attack": 0.1, "release": 0.3, "detune": 12, "filter": { "cutoff": 1500 } },
+      "notes": "C4+E4+G4:4 G3+B3+D4:4",
+      "gain": 0.35,
+      "pan": -0.3,
+      "repeat": 2
+    },
+    {
+      "instrument": { "wave": "triangle", "release": 0.04 },
+      "notes": "C2 C2 C3 C2 G1 G1 G2 G1",
+      "gain": 0.7,
+      "repeat": 2
+    }
+  ],
+  "reverb": { "room": 0.4, "mix": 0.15 }
+}

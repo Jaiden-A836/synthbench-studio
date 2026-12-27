@@ -1,182 +1,173 @@
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use clap::Parser;
-use synthbench_studio::export;
-use synthbench_studio::gfx::{self, Canvas, Key, KeyRepeat, MouseButton, MouseMode};
-use synthbench_studio::patch::{preset, Patch, PRESET_NAMES};
-use synthbench_studio::player::Player;
-use synthbench_studio::studio::{Action, Studio, HEIGHT, WIDTH};
-use synthbench_studio::synth::RATE;
+use clap::{Args, Parser, Subcommand};
+use synthbench_studio::score::MAX_SECONDS;
+use synthbench_studio::{ambience, music, player, sfx, synth, wav, Score};
 
-/// Sound-effect design studio. Opens a window unless --screenshot or --export is given.
+/// Generate sound effects, music and ambience from code. Writes WAV files.
 #[derive(Parser)]
 #[command(version)]
-struct Args {
-    /// Start from a preset (1-7 or its name)
-    #[arg(long, conflicts_with = "patch")]
-    preset: Option<String>,
-    /// Start from a patch JSON file
-    #[arg(long)]
-    patch: Option<PathBuf>,
-    /// Folder for exports
-    #[arg(long, default_value = "exports")]
-    export_dir: PathBuf,
-    /// Export WAV, Python and patch files without opening a window
-    #[arg(long, conflicts_with = "screenshot")]
-    export: bool,
-    /// Render the interface to a PNG without opening a window
-    #[arg(long)]
-    screenshot: Option<PathBuf>,
-    /// Frames to draw before the screenshot
-    #[arg(long, default_value_t = 1, requires = "screenshot")]
-    frames: u32,
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    #[command(flatten)]
+    output: Output,
 }
 
-fn parse_preset(text: &str) -> Result<Patch> {
-    let index = text
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .or_else(|| {
-            PRESET_NAMES
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(text))
-        })
-        .filter(|&i| i < PRESET_NAMES.len());
-    index.map(preset).with_context(|| {
+#[derive(Args)]
+struct Output {
+    /// Output file (default: a new file in --dir)
+    #[arg(short, long, global = true)]
+    out: Option<PathBuf>,
+    /// Folder for generated files
+    #[arg(long, global = true, default_value = "exports")]
+    dir: PathBuf,
+    /// Allow --out and --save-score to replace existing files
+    #[arg(long, global = true)]
+    force: bool,
+    /// Also save the score as JSON, to edit and render again
+    #[arg(long, global = true)]
+    save_score: Option<PathBuf>,
+    /// Play the result
+    #[arg(long, global = true)]
+    play: bool,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Sound effect from a kind and a seed
+    Sfx {
+        kind: sfx::Kind,
+        /// Any text; 0 is the reference sound
+        #[arg(short, long, default_value = "0")]
+        seed: String,
+        /// Number of variations to write
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100), conflicts_with_all = ["out", "save_score"])]
+        count: u32,
+    },
+    /// Piece of music from a style and a seed
+    Music {
+        style: music::Style,
+        #[arg(short, long, default_value = "0")]
+        seed: String,
+        /// Length in bars of four beats
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=128))]
+        bars: u32,
+        /// Key such as C, F# or Am (default: chosen by the seed)
+        #[arg(long)]
+        key: Option<music::Key>,
+        #[arg(long)]
+        bpm: Option<f64>,
+    },
+    /// Background soundscape
+    Ambience {
+        kind: ambience::Kind,
+        #[arg(short, long, default_value = "0")]
+        seed: String,
+        #[arg(long, default_value_t = 10.0)]
+        seconds: f64,
+    },
+    /// Render a score written as JSON
+    Render {
+        /// Score file, or - to read standard input
+        score: PathBuf,
+    },
+}
+
+fn read_score(path: &Path) -> Result<Score> {
+    let text = if path == Path::new("-") {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("cannot read standard input")?;
+        text
+    } else {
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?
+    };
+    Score::from_json(&text)
+}
+
+fn open_output(path: &Path, force: bool) -> Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    options.open(path).with_context(|| {
         format!(
-            "unknown preset {text:?}; use 1-7 or one of {}",
-            PRESET_NAMES.join(", ")
+            "cannot write {} (use --force to replace a file)",
+            path.display()
         )
     })
 }
 
-fn state_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(Path::new(&home).join(".local/share/synthbench-studio/last_patch.json"))
+fn produce(score: &Score, output: &Output) -> Result<()> {
+    let audio = synth::render(score)?;
+    if let Some(path) = &output.save_score {
+        open_output(path, output.force)?
+            .write_all(score.to_json()?.as_bytes())
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        println!("Wrote {}", path.display());
+    }
+    let (path, file) = match &output.out {
+        Some(path) => (path.clone(), open_output(path, output.force)?),
+        None => {
+            // A score's name is free text, so keep only safe characters.
+            let stem: String = score
+                .name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                .take(48)
+                .collect();
+            let stem = if stem.is_empty() { "untitled" } else { &stem };
+            wav::create_unique(&output.dir, stem)?
+        }
+    };
+    wav::write(file, &audio).with_context(|| format!("cannot write {}", path.display()))?;
+    println!("Wrote {} ({:.2}s)", path.display(), audio.seconds());
+    if output.play {
+        player::play(&audio)?;
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
-    let chosen = match (&args.preset, &args.patch) {
-        (Some(name), _) => Some(parse_preset(name)?),
-        (None, Some(path)) => Some(Patch::load(path)?),
-        (None, None) => None,
+    let cli = Cli::parse();
+    let score = match cli.command {
+        Command::Sfx { kind, seed, count } if count > 1 => {
+            for i in 1..=count {
+                let mut score = sfx::generate(kind, &format!("{seed}-{i}"));
+                score.name = format!("{}-{i}", kind.name());
+                produce(&score, &cli.output)?;
+            }
+            return Ok(());
+        }
+        Command::Sfx { kind, seed, .. } => sfx::generate(kind, &seed),
+        Command::Music {
+            style,
+            seed,
+            bars,
+            key,
+            bpm,
+        } => music::compose(style, &seed, bars, key, bpm),
+        Command::Ambience {
+            kind,
+            seed,
+            seconds,
+        } => {
+            ensure!(
+                (1.0..=MAX_SECONDS - 10.0).contains(&seconds),
+                "--seconds must be between 1 and {}",
+                MAX_SECONDS - 10.0
+            );
+            ambience::generate(kind, &seed, seconds)
+        }
+        Command::Render { score } => read_score(&score)?,
     };
-    let headless = args.export || args.screenshot.is_some();
-    // Only the interactive studio restores and remembers the last patch.
-    let state = if headless { None } else { state_path() };
-    let restored = match (&chosen, &state) {
-        (None, Some(path)) if path.exists() => Patch::load(path)
-            .map_err(|e| eprintln!("warning: ignoring saved patch: {e:#}"))
-            .ok(),
-        _ => None,
-    };
-    let patch = chosen.or(restored).unwrap_or_else(|| preset(2));
-
-    if args.export {
-        let out = export::export(&patch, &args.export_dir)?;
-        for path in [out.wav, out.python, out.patch] {
-            println!("Wrote {}", path.display());
-        }
-        return Ok(());
-    }
-
-    let mut studio = Studio::new(patch, args.export_dir);
-    let mut canvas = Canvas::new(WIDTH, HEIGHT);
-    if let Some(path) = args.screenshot {
-        ensure!(args.frames >= 1, "frames must be at least 1");
-        studio.draw(&mut canvas);
-        let text = path
-            .to_str()
-            .context("screenshot path is not valid UTF-8")?;
-        canvas
-            .save_png(text)
-            .with_context(|| format!("cannot write {text}"))?;
-        println!("Wrote {text}");
-        return Ok(());
-    }
-
-    run_window(&mut studio, &mut canvas)?;
-    if let Some(path) = state {
-        studio.patch.save(&path)?;
-    }
-    Ok(())
-}
-
-/// Maps a window position to canvas pixels, allowing for letterboxing.
-fn to_canvas((x, y): (f32, f32), (w, h): (usize, usize)) -> (i32, i32) {
-    let scale = (w as f32 / WIDTH as f32).min(h as f32 / HEIGHT as f32);
-    let offset_x = (w as f32 - WIDTH as f32 * scale) / 2.0;
-    let offset_y = (h as f32 - HEIGHT as f32 * scale) / 2.0;
-    (
-        ((x - offset_x) / scale) as i32,
-        ((y - offset_y) / scale) as i32,
-    )
-}
-
-fn run_window(studio: &mut Studio, canvas: &mut Canvas) -> Result<()> {
-    const PRESET_KEYS: [Key; 7] = [
-        Key::Key1,
-        Key::Key2,
-        Key::Key3,
-        Key::Key4,
-        Key::Key5,
-        Key::Key6,
-        Key::Key7,
-    ];
-    // The device is opened on the first sound the user asks for.
-    let mut player: Option<Player> = None;
-    let mut was_down = false;
-    gfx::run("SynthBench Studio", canvas, |win, canvas, _| {
-        if win.is_key_down(Key::Escape) {
-            return false;
-        }
-        let pressed = |key| win.is_key_pressed(key, KeyRepeat::No);
-        let mut audition = false;
-        for (key, action) in [
-            (Key::Space, Action::Play),
-            (Key::W, Action::NextWave),
-            (Key::R, Action::Mutate),
-            (Key::S, Action::Export),
-        ] {
-            if pressed(key) {
-                audition |= studio.apply(action);
-            }
-        }
-        for (i, key) in PRESET_KEYS.into_iter().enumerate() {
-            if pressed(key) {
-                audition |= studio.apply(Action::Preset(i));
-            }
-        }
-        let down = win.get_mouse_down(MouseButton::Left);
-        if let Some(pos) = win.get_unscaled_mouse_pos(MouseMode::Pass) {
-            let (x, y) = to_canvas(pos, win.get_size());
-            if down && !was_down {
-                audition |= studio.press(x, y);
-            } else if down {
-                studio.drag(x);
-            }
-        }
-        if !down && was_down {
-            audition |= studio.release();
-        }
-        was_down = down;
-
-        if audition {
-            if player.is_none() {
-                match Player::open() {
-                    Ok(p) => player = Some(p),
-                    Err(e) => studio.status = format!("AUDIO UNAVAILABLE: {e:#}"),
-                }
-            }
-            if let Some(player) = &player {
-                player.play(studio.samples(), RATE);
-            }
-        }
-        studio.draw(canvas);
-        true
-    })?;
-    Ok(())
+    produce(&score, &cli.output)
 }

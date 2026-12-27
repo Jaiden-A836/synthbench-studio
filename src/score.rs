@@ -1,0 +1,368 @@
+//! The input format: a score of tracks, each an instrument playing notes.
+//! Written as Rust values or as JSON; every field except the notes has a default.
+
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Longest sound that can be rendered, in seconds.
+pub const MAX_SECONDS: f64 = 600.0;
+const MAX_TRACKS: usize = 64;
+const MAX_NOTES: usize = 100_000;
+/// Total length of all notes, which bounds the rendering work.
+const MAX_VOICE_SECONDS: f64 = 7200.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Score {
+    pub name: String,
+    /// Beats per minute. At 60, note lengths are in seconds.
+    pub bpm: f64,
+    /// Level of the loudest sample in the result, 0 to 1.
+    pub peak: f64,
+    pub tracks: Vec<Track>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub echo: Option<Echo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverb: Option<Reverb>,
+}
+
+impl Default for Score {
+    fn default() -> Self {
+        Self {
+            name: "untitled".to_owned(),
+            bpm: 120.0,
+            peak: 0.89,
+            tracks: Vec::new(),
+            echo: None,
+            reverb: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Track {
+    pub instrument: Instrument,
+    /// Notes separated by spaces: `C4`, `F#3:0.5`, `440hz:2@0.6`,
+    /// `C4+E4+G4:4` for a chord, `r:1` for a rest. `|` is ignored.
+    pub notes: String,
+    pub gain: f64,
+    /// -1 is left, 1 is right.
+    pub pan: f64,
+    /// Beats of silence before the first note.
+    pub start: f64,
+    /// Times the notes are played.
+    pub repeat: u32,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            instrument: Instrument::default(),
+            notes: String::new(),
+            gain: 1.0,
+            pan: 0.0,
+            start: 0.0,
+            repeat: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wave {
+    #[default]
+    Sine,
+    Square,
+    Saw,
+    Triangle,
+    Noise,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Instrument {
+    pub wave: Wave,
+    /// Square wave duty cycle.
+    pub duty: f64,
+    /// Envelope times in seconds; `sustain` is a level from 0 to 1.
+    pub attack: f64,
+    pub decay: f64,
+    pub sustain: f64,
+    pub release: f64,
+    /// Pitch change over the note, in semitones.
+    pub slide: f64,
+    pub vibrato_rate: f64,
+    /// Semitones.
+    pub vibrato_depth: f64,
+    /// Modulator frequency as a multiple of the note.
+    pub fm_ratio: f64,
+    pub fm_depth: f64,
+    pub tremolo_rate: f64,
+    pub tremolo_depth: f64,
+    /// Share of white noise mixed into the oscillator.
+    pub noise: f64,
+    /// Adds a second oscillator this many cents away; 0 is off.
+    pub detune: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filter>,
+    /// Saturation; 1 is clean.
+    pub drive: f64,
+    /// Bit depth of the crusher; 0 is off.
+    pub crush: u32,
+}
+
+impl Default for Instrument {
+    fn default() -> Self {
+        Self {
+            wave: Wave::Sine,
+            duty: 0.5,
+            attack: 0.005,
+            decay: 0.08,
+            sustain: 0.6,
+            release: 0.08,
+            slide: 0.0,
+            vibrato_rate: 0.0,
+            vibrato_depth: 0.0,
+            fm_ratio: 0.0,
+            fm_depth: 0.0,
+            tremolo_rate: 0.0,
+            tremolo_depth: 0.0,
+            noise: 0.0,
+            detune: 0.0,
+            filter: None,
+            drive: 1.0,
+            crush: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterKind {
+    #[default]
+    Low,
+    High,
+    Band,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Filter {
+    pub kind: FilterKind,
+    /// Hz.
+    pub cutoff: f64,
+    pub q: f64,
+    /// Cutoff change over the note, in octaves.
+    pub sweep: f64,
+    pub lfo_rate: f64,
+    /// Octaves.
+    pub lfo_depth: f64,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            kind: FilterKind::Low,
+            cutoff: 2000.0,
+            q: 0.7,
+            sweep: 0.0,
+            lfo_rate: 0.0,
+            lfo_depth: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Echo {
+    pub beats: f64,
+    pub feedback: f64,
+    pub mix: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reverb {
+    /// Room size, 0 to 1.
+    pub room: f64,
+    pub mix: f64,
+}
+
+/// One parsed note or chord; no pitches means a rest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub pitches: Vec<f64>,
+    pub beats: f64,
+    pub velocity: f64,
+}
+
+/// Frequency of a MIDI note number (69 is A4, 440 Hz).
+pub fn midi_hz(midi: i32) -> f64 {
+    440.0 * 2f64.powf(f64::from(midi - 69) / 12.0)
+}
+
+fn parse_pitch(text: &str) -> Result<f64> {
+    let lower = text.to_ascii_lowercase();
+    if let Some(hz) = lower.strip_suffix("hz") {
+        let hz: f64 = hz.parse().context("bad frequency")?;
+        ensure!(
+            (1.0..=20_000.0).contains(&hz),
+            "frequency must be 1 to 20000 Hz"
+        );
+        return Ok(hz);
+    }
+    let mut chars = lower.chars();
+    let base = match chars.next() {
+        Some('c') => 0,
+        Some('d') => 2,
+        Some('e') => 4,
+        Some('f') => 5,
+        Some('g') => 7,
+        Some('a') => 9,
+        Some('b') => 11,
+        _ => bail!("expected a note such as C4, a frequency such as 440hz, or r"),
+    };
+    let rest = chars.as_str();
+    let (shift, octave) = match rest.chars().next() {
+        Some('#') => (1, &rest[1..]),
+        Some('b') => (-1, &rest[1..]),
+        _ => (0, rest),
+    };
+    let octave: i32 = octave
+        .parse()
+        .context("a note needs an octave, such as C4")?;
+    ensure!((0..=9).contains(&octave), "octave must be 0 to 9");
+    Ok(midi_hz((octave + 1) * 12 + base + shift))
+}
+
+pub fn parse_notes(text: &str) -> Result<Vec<Note>> {
+    text.split_whitespace()
+        .filter(|t| *t != "|")
+        .map(|token| parse_note(token).with_context(|| format!("bad note {token:?}")))
+        .collect()
+}
+
+fn parse_note(token: &str) -> Result<Note> {
+    let (token, velocity) = match token.split_once('@') {
+        Some((head, v)) => (head, v.parse().context("bad velocity")?),
+        None => (token, 1.0),
+    };
+    let (pitch, beats) = match token.split_once(':') {
+        Some((head, b)) => (head, b.parse().context("bad length")?),
+        None => (token, 1.0),
+    };
+    ensure!(beats > 0.0 && beats <= MAX_SECONDS, "length out of range");
+    ensure!((0.0..=1.0).contains(&velocity), "velocity must be 0 to 1");
+    let pitches = if pitch.eq_ignore_ascii_case("r") {
+        Vec::new()
+    } else {
+        pitch.split('+').map(parse_pitch).collect::<Result<_>>()?
+    };
+    Ok(Note {
+        pitches,
+        beats,
+        velocity,
+    })
+}
+
+fn check(name: &str, value: f64, lo: f64, hi: f64) -> Result<()> {
+    ensure!(
+        (lo..=hi).contains(&value),
+        "{name} must be between {lo} and {hi}, got {value}"
+    );
+    Ok(())
+}
+
+impl Instrument {
+    fn validate(&self) -> Result<()> {
+        check("duty", self.duty, 0.05, 0.95)?;
+        check("attack", self.attack, 0.0, 30.0)?;
+        check("decay", self.decay, 0.0, 30.0)?;
+        check("sustain", self.sustain, 0.0, 1.0)?;
+        check("release", self.release, 0.0, 30.0)?;
+        check("slide", self.slide, -96.0, 96.0)?;
+        check("vibrato_rate", self.vibrato_rate, 0.0, 200.0)?;
+        check("vibrato_depth", self.vibrato_depth, 0.0, 48.0)?;
+        check("fm_ratio", self.fm_ratio, 0.0, 32.0)?;
+        check("fm_depth", self.fm_depth, 0.0, 32.0)?;
+        check("tremolo_rate", self.tremolo_rate, 0.0, 200.0)?;
+        check("tremolo_depth", self.tremolo_depth, 0.0, 1.0)?;
+        check("noise", self.noise, 0.0, 1.0)?;
+        check("detune", self.detune, 0.0, 1200.0)?;
+        check("drive", self.drive, 1.0, 20.0)?;
+        ensure!(
+            self.crush == 0 || (2..=16).contains(&self.crush),
+            "crush must be 0 or 2 to 16"
+        );
+        if let Some(f) = &self.filter {
+            check("filter cutoff", f.cutoff, 10.0, 20_000.0)?;
+            check("filter q", f.q, 0.1, 30.0)?;
+            check("filter sweep", f.sweep, -12.0, 12.0)?;
+            check("filter lfo_rate", f.lfo_rate, 0.0, 200.0)?;
+            check("filter lfo_depth", f.lfo_depth, 0.0, 8.0)?;
+        }
+        Ok(())
+    }
+}
+
+impl Score {
+    pub fn from_json(text: &str) -> Result<Self> {
+        let score: Self = serde_json::from_str(text).context("invalid score")?;
+        score.parse()?;
+        Ok(score)
+    }
+
+    pub fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self)? + "\n")
+    }
+
+    /// Checks every limit and returns the parsed notes of each track.
+    pub fn parse(&self) -> Result<Vec<Vec<Note>>> {
+        check("bpm", self.bpm, 10.0, 999.0)?;
+        check("peak", self.peak, 0.0, 1.0)?;
+        ensure!(
+            (1..=MAX_TRACKS).contains(&self.tracks.len()),
+            "a score needs 1 to {MAX_TRACKS} tracks"
+        );
+        if let Some(e) = &self.echo {
+            check("echo beats", e.beats, 0.01, 16.0)?;
+            check("echo feedback", e.feedback, 0.0, 0.9)?;
+            check("echo mix", e.mix, 0.0, 1.0)?;
+        }
+        if let Some(r) = &self.reverb {
+            check("reverb room", r.room, 0.0, 1.0)?;
+            check("reverb mix", r.mix, 0.0, 1.0)?;
+        }
+        let spb = 60.0 / self.bpm;
+        let (mut count, mut voiced) = (0usize, 0.0f64);
+        let mut parsed = Vec::with_capacity(self.tracks.len());
+        for (i, track) in self.tracks.iter().enumerate() {
+            let context = || format!("track {}", i + 1);
+            track.instrument.validate().with_context(context)?;
+            check("gain", track.gain, 0.0, 8.0).with_context(context)?;
+            check("pan", track.pan, -1.0, 1.0).with_context(context)?;
+            check("start", track.start, 0.0, 10_000.0).with_context(context)?;
+            let notes = parse_notes(&track.notes).with_context(context)?;
+            let repeat = track.repeat as usize;
+            let beats: f64 = notes.iter().map(|n| n.beats).sum();
+            let seconds = (track.start + beats * repeat as f64) * spb;
+            ensure!(
+                seconds <= MAX_SECONDS,
+                "track {} is longer than {MAX_SECONDS} seconds",
+                i + 1
+            );
+            for note in &notes {
+                let voices = note.pitches.len().saturating_mul(repeat);
+                count = count.saturating_add(voices);
+                voiced += voices as f64 * (note.beats * spb + track.instrument.release);
+            }
+            ensure!(
+                count <= MAX_NOTES && voiced <= MAX_VOICE_SECONDS,
+                "the score has too many or too long notes"
+            );
+            parsed.push(notes);
+        }
+        Ok(parsed)
+    }
+}

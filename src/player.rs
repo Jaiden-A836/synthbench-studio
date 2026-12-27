@@ -1,69 +1,69 @@
-//! Non-blocking audition of mono sounds on the default output device.
+//! Plays audio on the default output device and waits until it ends.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 
-#[derive(Default)]
-struct Voice {
-    samples: Vec<f32>,
-    position: usize,
-}
+use crate::synth::{Audio, RATE};
 
-pub struct Player {
-    voice: Arc<Mutex<Voice>>,
-    rate: u32,
-    _stream: cpal::Stream,
-}
-
-impl Player {
-    pub fn open() -> Result<Self> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .context("no audio output device")?;
-        let supported = device
-            .default_output_config()
-            .context("cannot query the audio device")?;
-        let config = supported.config();
-        let voice = Arc::new(Mutex::new(Voice::default()));
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => stream::<f32>(&device, &config, voice.clone()),
-            cpal::SampleFormat::I16 => stream::<i16>(&device, &config, voice.clone()),
-            cpal::SampleFormat::U16 => stream::<u16>(&device, &config, voice.clone()),
-            other => bail!("unsupported device sample format {other}"),
-        }?;
-        stream.play()?;
-        Ok(Self {
-            voice,
-            rate: config.sample_rate,
-            _stream: stream,
-        })
-    }
-
-    /// Replaces whatever is sounding with `samples`, recorded at `rate`.
-    pub fn play(&self, samples: &[f32], rate: u32) {
-        let mut voice = self.voice.lock().unwrap_or_else(PoisonError::into_inner);
-        voice.samples = resample(samples, rate, self.rate);
-        voice.position = 0;
-    }
+pub fn play(audio: &Audio) -> Result<()> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .context("no audio output device")?;
+    let supported = device
+        .default_output_config()
+        .context("cannot query the audio device")?;
+    let config = supported.config();
+    let frames = resample(audio, config.sample_rate);
+    let seconds = audio.seconds();
+    let (done, finished) = mpsc::channel();
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => stream::<f32>(&device, &config, frames, done),
+        cpal::SampleFormat::I16 => stream::<i16>(&device, &config, frames, done),
+        cpal::SampleFormat::U16 => stream::<u16>(&device, &config, frames, done),
+        other => bail!("unsupported device sample format {other}"),
+    }?;
+    stream.play()?;
+    finished
+        .recv_timeout(Duration::from_secs_f64(seconds + 2.0))
+        .context("the audio device stopped responding")?;
+    // Let the device drain its last buffer.
+    std::thread::sleep(Duration::from_millis(150));
+    Ok(())
 }
 
 fn stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    voice: Arc<Mutex<Voice>>,
+    frames: Vec<[f32; 2]>,
+    done: mpsc::Sender<()>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
+    let mut position = 0;
     Ok(device.build_output_stream(
         config,
         move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-            let mut voice = voice.lock().unwrap_or_else(PoisonError::into_inner);
             for frame in out.chunks_mut(channels) {
-                let s = voice.samples.get(voice.position).copied().unwrap_or(0.0);
-                voice.position = voice.position.saturating_add(1);
-                frame.fill(T::from_sample(s));
+                let [l, r] = frames.get(position).copied().unwrap_or_default();
+                if channels == 1 {
+                    frame.fill(T::from_sample(0.5 * (l + r)));
+                } else {
+                    for (i, slot) in frame.iter_mut().enumerate() {
+                        *slot = T::from_sample(match i {
+                            0 => l,
+                            1 => r,
+                            _ => 0.0,
+                        });
+                    }
+                }
+                position += 1;
+            }
+            if position >= frames.len() {
+                // The receiver is gone once playback has been reported.
+                let _ = done.send(());
             }
         },
         |err| eprintln!("audio stream error: {err}"),
@@ -71,17 +71,19 @@ fn stream<T: SizedSample + FromSample<f32>>(
     )?)
 }
 
-fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to || samples.is_empty() {
-        return samples.to_vec();
-    }
-    let step = f64::from(from) / f64::from(to);
-    (0..(samples.len() as f64 / step) as usize)
+/// Linear resampling to the device rate.
+fn resample(audio: &Audio, rate: u32) -> Vec<[f32; 2]> {
+    let step = f64::from(RATE) / f64::from(rate);
+    let at = |channel: &[f32], pos: f64| {
+        let i = pos as usize;
+        let a = channel.get(i).copied().unwrap_or(0.0);
+        let b = channel.get(i + 1).copied().unwrap_or(a);
+        a + (b - a) * (pos - i as f64) as f32
+    };
+    (0..(audio.left.len() as f64 / step) as usize)
         .map(|i| {
             let pos = i as f64 * step;
-            let at = (pos as usize).min(samples.len() - 1);
-            let next = samples[(at + 1).min(samples.len() - 1)];
-            samples[at] + (next - samples[at]) * (pos - at as f64) as f32
+            [at(&audio.left, pos), at(&audio.right, pos)]
         })
         .collect()
 }
