@@ -15,9 +15,33 @@ pub enum Mode {
     Lydian,
     Mixolydian,
     HarmonicMinor,
+    Locrian,
+    MelodicMinor,
+    PhrygianDominant,
+    LydianDominant,
+    HungarianMinor,
+    DoubleHarmonic,
+    UkrainianDorian,
 }
 
 impl Mode {
+    pub const ALL: [Self; 14] = [
+        Self::Major,
+        Self::Minor,
+        Self::Dorian,
+        Self::Phrygian,
+        Self::Lydian,
+        Self::Mixolydian,
+        Self::HarmonicMinor,
+        Self::Locrian,
+        Self::MelodicMinor,
+        Self::PhrygianDominant,
+        Self::LydianDominant,
+        Self::HungarianMinor,
+        Self::DoubleHarmonic,
+        Self::UkrainianDorian,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Major => "major",
@@ -27,7 +51,40 @@ impl Mode {
             Self::Lydian => "lydian",
             Self::Mixolydian => "mixolydian",
             Self::HarmonicMinor => "harmonic minor",
+            Self::Locrian => "locrian",
+            Self::MelodicMinor => "melodic minor",
+            Self::PhrygianDominant => "phrygian dominant",
+            Self::LydianDominant => "lydian dominant",
+            Self::HungarianMinor => "hungarian minor",
+            Self::DoubleHarmonic => "double harmonic",
+            Self::UkrainianDorian => "ukrainian dorian",
         }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Major => "maj",
+            Self::Minor => "min",
+            Self::Dorian => "dor",
+            Self::Phrygian => "phr",
+            Self::Lydian => "lyd",
+            Self::Mixolydian => "mix",
+            Self::HarmonicMinor => "harm",
+            Self::Locrian => "loc",
+            Self::MelodicMinor => "mel",
+            Self::PhrygianDominant => "phrdom",
+            Self::LydianDominant => "lyddom",
+            Self::HungarianMinor => "hung",
+            Self::DoubleHarmonic => "dbl",
+            Self::UkrainianDorian => "ukr",
+        }
+    }
+
+    /// Reads a comma-separated list of short codes such as `min,dor`.
+    pub fn list(text: &str) -> Vec<Self> {
+        text.split(',')
+            .filter_map(|code| Self::ALL.into_iter().find(|m| m.code() == code))
+            .collect()
     }
 
     pub fn steps(self) -> [i32; 7] {
@@ -39,6 +96,13 @@ impl Mode {
             Self::Lydian => [0, 2, 4, 6, 7, 9, 11],
             Self::Mixolydian => [0, 2, 4, 5, 7, 9, 10],
             Self::HarmonicMinor => [0, 2, 3, 5, 7, 8, 11],
+            Self::Locrian => [0, 1, 3, 5, 6, 8, 10],
+            Self::MelodicMinor => [0, 2, 3, 5, 7, 9, 11],
+            Self::PhrygianDominant => [0, 1, 4, 5, 7, 8, 10],
+            Self::LydianDominant => [0, 2, 4, 6, 7, 9, 10],
+            Self::HungarianMinor => [0, 2, 3, 6, 7, 8, 11],
+            Self::DoubleHarmonic => [0, 1, 4, 5, 7, 8, 11],
+            Self::UkrainianDorian => [0, 2, 3, 6, 7, 9, 10],
         }
     }
 
@@ -150,9 +214,11 @@ pub fn progression(rng: &mut fastrand::Rng, key: Key, length: usize, start: i32)
     if length >= 4 {
         // Cadence: dominant when the scale has a good one, else flat seven or four.
         let cadences: &[i32] = match key.mode {
-            Mode::Major | Mode::Lydian | Mode::Minor | Mode::HarmonicMinor => &[4, 4, 3],
-            Mode::Dorian | Mode::Mixolydian => &[3, 6],
-            Mode::Phrygian => &[1, 6],
+            Mode::Dorian | Mode::Mixolydian | Mode::UkrainianDorian => &[3, 6],
+            Mode::Phrygian | Mode::PhrygianDominant | Mode::DoubleHarmonic | Mode::Locrian => {
+                &[1, 6]
+            }
+            _ => &[4, 4, 3],
         };
         let mut last = cadences[rng.usize(..cadences.len())];
         if key.diminished(last) {

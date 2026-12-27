@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 
-use crate::score::{Echo, Reverb, Score};
+use crate::dsp::Svf;
+use crate::quality;
+use crate::score::{Echo, FilterKind, Reverb, Score, Vowel};
 use crate::synth::{Audio, RATE};
 
 const SR: f64 = RATE as f64;
@@ -159,14 +161,19 @@ fn reverb(r: &Reverb, send: &Audio, audio: &mut Audio) {
 }
 
 /// A biquad in transposed direct form II.
-struct Biquad {
+pub(crate) struct Biquad {
     b: [f64; 3],
     a: [f64; 2],
     z: [f64; 2],
 }
 
 impl Biquad {
-    fn run(&mut self, x: f64) -> f64 {
+    /// Coefficients already divided by the first denominator term.
+    pub(crate) fn new(b: [f64; 3], a: [f64; 2]) -> Self {
+        Self { b, a, z: [0.0; 2] }
+    }
+
+    pub(crate) fn run(&mut self, x: f64) -> f64 {
         let y = self.b[0] * x + self.z[0];
         self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * x - self.a[1] * y;
@@ -349,8 +356,15 @@ pub fn master(score: &Score, audio: &mut Audio, send: &Audio) {
         echo(e, score.bpm, audio);
     }
     if let Some(r) = score.reverb.as_ref().filter(|r| r.mix > 0.0) {
-        reverb(r, send, audio);
+        if score.quality.studio() {
+            let mut wet = Audio::silence(audio.len());
+            reverb(r, send, &mut wet);
+            quality::add_reverb(audio, wet);
+        } else {
+            reverb(r, send, audio);
+        }
     }
+    quality::polish(score.quality, audio);
     block_dc(&mut audio.left);
     block_dc(&mut audio.right);
     make_loop(audio, score.loop_fade);
@@ -371,8 +385,16 @@ pub fn master(score: &Score, audio: &mut Audio, send: &Audio) {
             }
             limit(audio, ceiling);
         }
-        None => scale(audio, ceiling / top),
+        None => {
+            // The produced tiers push into the limiter so effects hit harder.
+            let push = quality::punch(score.quality);
+            scale(audio, push * ceiling / top);
+            if push > 1.0 {
+                limit(audio, ceiling);
+            }
+        }
     }
+    quality::degrade(score.quality, audio);
     if score.loop_fade == 0.0 {
         let fade = (RATE / 100) as usize;
         for channel in [&mut audio.left, &mut audio.right] {
@@ -382,4 +404,73 @@ pub fn master(score: &Score, audio: &mut Audio, send: &Audio) {
             }
         }
     }
+}
+
+/// Level of the loudest part of a bus, used to keep effects from changing it.
+fn rms(audio: &Audio) -> f64 {
+    let sum: f64 = audio
+        .left
+        .iter()
+        .chain(&audio.right)
+        .map(|&s| f64::from(s) * f64::from(s))
+        .sum();
+    (sum / (2 * audio.len()).max(1) as f64).sqrt()
+}
+
+fn rescale(audio: &mut Audio, target: f64) {
+    let now = rms(audio);
+    if now > 1e-9 {
+        let gain = (target / now) as f32;
+        for s in audio.left.iter_mut().chain(&mut audio.right) {
+            *s *= gain;
+        }
+    }
+}
+
+/// An overdriven amplifier into a speaker cabinet. It works on the whole track,
+/// so the notes of a chord distort against each other as on a real amp.
+pub fn amp(bus: &mut Audio, amount: f64) {
+    let before = rms(bus);
+    let gain = 2.0 + 60.0 * amount * amount;
+    let bias: f64 = 0.15;
+    for channel in [&mut bus.left, &mut bus.right] {
+        let mut tight = Svf::new(110.0, 0.7);
+        let mut cabinet = [Svf::new(5200.0, 0.8), Svf::new(4200.0, 0.7)];
+        let mut body = Svf::new(2200.0, 1.0);
+        for s in channel.iter_mut() {
+            let x = tight.run(FilterKind::High, f64::from(*s));
+            let mut y = (gain * x + bias).tanh() - bias.tanh();
+            y += 0.4 * body.run(FilterKind::Band, y);
+            for stage in &mut cabinet {
+                y = stage.run(FilterKind::Low, y);
+            }
+            *s = y as f32;
+        }
+    }
+    rescale(bus, before);
+}
+
+/// Three resonances of the mouth for a sung vowel.
+pub fn formant(bus: &mut Audio, vowel: Vowel) {
+    let peaks = match vowel {
+        Vowel::None => return,
+        Vowel::A => [(800.0, 1.0), (1150.0, 0.6), (2900.0, 0.25)],
+        Vowel::E => [(400.0, 1.0), (1700.0, 0.5), (2600.0, 0.25)],
+        Vowel::I => [(300.0, 1.0), (2200.0, 0.4), (3000.0, 0.25)],
+        Vowel::O => [(450.0, 1.0), (800.0, 0.6), (2800.0, 0.15)],
+        Vowel::U => [(325.0, 1.0), (700.0, 0.45), (2500.0, 0.1)],
+    };
+    let before = rms(bus);
+    for channel in [&mut bus.left, &mut bus.right] {
+        let mut bank = peaks.map(|(hz, gain)| (Svf::new(hz, 7.0), gain));
+        for s in channel.iter_mut() {
+            let x = f64::from(*s);
+            let y: f64 = bank
+                .iter_mut()
+                .map(|(f, gain)| *gain * f.run(FilterKind::Band, x))
+                .sum();
+            *s = (y + 0.08 * x) as f32;
+        }
+    }
+    rescale(bus, before);
 }

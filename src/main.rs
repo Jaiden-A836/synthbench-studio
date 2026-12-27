@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{ensure, Context, Result};
+use clap::ValueEnum;
 use clap::{Args, Parser, Subcommand};
 use synthbench_studio::music::{self, Key, Style};
 use synthbench_studio::player::Player;
 use synthbench_studio::request::{from_description, random_seed, Request};
 use synthbench_studio::score::MAX_SECONDS;
+use synthbench_studio::Quality;
 use synthbench_studio::{ambience, gui, instruments, sfx, synth, wav, Mood, Score};
 
 /// Generate sound effects, music and ambience from code. Without a command,
@@ -39,6 +41,9 @@ struct Output {
     /// Play the result
     #[arg(long, global = true)]
     play: bool,
+    /// How polished it sounds [default: epic, or what a score says]
+    #[arg(long, short = 'q', global = true)]
+    quality: Option<Quality>,
 }
 
 #[derive(Args)]
@@ -87,6 +92,12 @@ enum Command {
         bass: Option<String>,
         #[arg(long)]
         no_drums: bool,
+        /// How hard it is played, 0 to 1
+        #[arg(long, default_value_t = 0.5)]
+        intensity: f64,
+        /// Take the drums and bass from another style
+        #[arg(long)]
+        blend: Option<Style>,
     },
     /// Background soundscape
     Ambience {
@@ -98,6 +109,9 @@ enum Command {
         /// Make the end flow into the start
         #[arg(long = "loop")]
         looped: bool,
+        /// Layer another scene on top (may repeat)
+        #[arg(long)]
+        with: Vec<ambience::Kind>,
     },
     /// Generate from a description, such as "sad rainy piano"
     Describe {
@@ -110,8 +124,10 @@ enum Command {
         /// Score file, or - to read standard input
         score: PathBuf,
     },
-    /// List the instrument names
+    /// List the instrument names and their modifiers
     Instruments,
+    /// List everything: styles, feelings, effects, scenes and instruments
+    List,
 }
 
 fn instrument(name: &str) -> Result<String, String> {
@@ -152,6 +168,11 @@ fn open_output(path: &Path, force: bool) -> Result<std::fs::File> {
 }
 
 fn produce(score: &Score, output: &Output) -> Result<()> {
+    let mut score = score.clone();
+    if let Some(quality) = output.quality {
+        score.quality = quality;
+    }
+    let score = &score;
     let audio = synth::render(score)?;
     if let Some(path) = &output.save_score {
         open_output(path, output.force)?
@@ -225,7 +246,13 @@ fn main() -> Result<()> {
             chords,
             bass,
             no_drums,
+            intensity,
+            blend,
         } => {
+            ensure!(
+                (0.0..=1.0).contains(&intensity),
+                "--intensity must be between 0 and 1"
+            );
             let request = Request::Music(music::Options {
                 style,
                 mood: common.mood,
@@ -236,6 +263,8 @@ fn main() -> Result<()> {
                 chords,
                 bass,
                 drums: !no_drums,
+                intensity,
+                blend,
             });
             make(&request, common.seed, &output)
         }
@@ -244,6 +273,7 @@ fn main() -> Result<()> {
             common,
             seconds,
             looped,
+            with,
         } => {
             ensure!(
                 (1.0..=MAX_SECONDS - 20.0).contains(&seconds),
@@ -255,6 +285,7 @@ fn main() -> Result<()> {
                 mood: common.mood,
                 seconds,
                 looped,
+                with,
             };
             make(&request, common.seed, &output)
         }
@@ -265,10 +296,51 @@ fn main() -> Result<()> {
         }
         Command::Render { score } => produce(&read_score(&score)?, &output),
         Command::Instruments => {
-            for name in instruments::all_names() {
-                println!("{name}");
-            }
+            list_instruments();
+            Ok(())
+        }
+        Command::List => {
+            list("styles", Style::value_variants(), |s| (s.group(), s.name()));
+            list("feelings", Mood::value_variants(), |m| {
+                (m.group(), m.name())
+            });
+            list("effects", sfx::Kind::value_variants(), |k| {
+                (k.group(), k.name())
+            });
+            list("scenes", ambience::Kind::value_variants(), |k| {
+                (k.group(), k.name())
+            });
+            list_instruments();
             Ok(())
         }
     }
+}
+
+/// Prints one library, a line per family.
+fn list<T: Copy>(title: &str, all: &[T], entry: impl Fn(T) -> (&'static str, &'static str)) {
+    println!("{} {title}:", all.len());
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for &item in all {
+        let (group, name) = entry(item);
+        match groups.iter_mut().find(|g| g.0 == group) {
+            Some(found) => found.1.push(name),
+            None => groups.push((group, vec![name])),
+        }
+    }
+    for (group, names) in groups {
+        println!("  {group}: {}", names.join(" "));
+    }
+}
+
+fn list_instruments() {
+    println!("{} instruments:", instruments::all_names().count());
+    for family in instruments::families() {
+        let names: Vec<&str> = instruments::family(family).collect();
+        println!("  {family}: {}", names.join(" "));
+    }
+    let modifiers: Vec<&str> = instruments::MODIFIERS.iter().map(|m| m.0).collect();
+    println!(
+        "modifiers, as in distorted.wide.piano: {}",
+        modifiers.join(" ")
+    );
 }

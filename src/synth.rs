@@ -6,7 +6,8 @@ use anyhow::Result;
 
 use crate::dsp::{saw, square, triangle, Noise, Partial, Svf, SR};
 use crate::fx;
-use crate::score::{Drum, FilterKind, Instrument, Material, Note, Score, Wave};
+use crate::quality::{self, Quality};
+use crate::score::{Drum, FilterKind, Instrument, Material, Note, Score, Vowel, Wave};
 
 pub const RATE: u32 = 44_100;
 
@@ -113,6 +114,46 @@ fn partials(material: Material) -> &'static [(f64, f64, f64)] {
             (6.0, 0.1, 1.0),
             (8.0, 0.14, 1.0),
         ],
+        Material::Drawbar => &[
+            (0.5, 0.7, 1.0),
+            (1.0, 1.0, 1.0),
+            (1.5, 0.6, 1.0),
+            (2.0, 0.35, 1.0),
+            (4.0, 0.2, 1.0),
+            (5.0, 0.15, 1.0),
+            (6.0, 0.2, 1.0),
+            (8.0, 0.3, 1.0),
+        ],
+        Material::Bar => &[
+            (1.0, 1.0, 1.0),
+            (2.76, 0.5, 0.45),
+            (5.4, 0.25, 0.2),
+            (8.93, 0.1, 0.1),
+        ],
+        Material::Bowl => &[
+            (1.0, 1.0, 1.0),
+            (1.004, 0.8, 1.0),
+            (2.71, 0.5, 0.7),
+            (5.12, 0.22, 0.4),
+        ],
+        Material::Tube => &[
+            (1.0, 1.0, 1.0),
+            (3.0, 0.45, 0.6),
+            (5.0, 0.2, 0.35),
+            (7.0, 0.1, 0.2),
+        ],
+        Material::Chime => &[
+            (1.0, 1.0, 1.0),
+            (2.76, 0.6, 0.8),
+            (5.4, 0.35, 0.5),
+            (8.9, 0.18, 0.3),
+        ],
+        Material::Steelpan => &[
+            (1.0, 1.0, 1.0),
+            (2.0, 0.6, 0.7),
+            (3.0, 0.22, 0.4),
+            (4.2, 0.1, 0.25),
+        ],
     }
 }
 
@@ -138,7 +179,7 @@ fn resonator(i: &Instrument, hz: f64) -> Vec<Partial> {
         }
         return out;
     }
-    let sustained = i.material == Material::Organ;
+    let sustained = matches!(i.material, Material::Organ | Material::Drawbar);
     partials(i.material)
         .iter()
         .enumerate()
@@ -225,8 +266,13 @@ fn drum(i: &Instrument, e: &Event) -> impl FnMut(f64) -> f64 {
     let mut metal = [0.0f64; 6];
     let mut high = Svf::new(
         match kind {
-            Drum::Hat => 6500.0 + 3000.0 * bright,
+            Drum::Hat | Drum::OpenHat => 6500.0 + 3000.0 * bright,
             Drum::Cymbal => 3500.0 + 2000.0 * bright,
+            Drum::Ride => 4500.0 + 1500.0 * bright,
+            Drum::China => 2500.0 + 1500.0 * bright,
+            Drum::Splash => 5000.0 + 2000.0 * bright,
+            Drum::Triangle => 3500.0,
+            Drum::Anvil => 900.0,
             _ => 1500.0,
         },
         0.7,
@@ -235,39 +281,91 @@ fn drum(i: &Instrument, e: &Event) -> impl FnMut(f64) -> f64 {
         match kind {
             Drum::Clap => 1100.0 + 900.0 * bright,
             Drum::Shaker => 5000.0 + 2000.0 * bright,
+            Drum::Snap => 2200.0 + 800.0 * bright,
+            Drum::Cabasa => 7000.0 + 2000.0 * bright,
+            Drum::Tambourine => 8000.0,
             _ => 3000.0 + 3000.0 * bright,
         },
         1.2,
     );
+    let mut low = Svf::new(900.0 + 2500.0 * bright, 0.7);
     move |t: f64| {
-        // Falls 60 dB in `decay` seconds.
+        // Falls 60 dB in `seconds`.
         let fall = |seconds: f64| (-6.9 * t / seconds).exp();
+        // A pitched skin whose pitch drops by `drop` over `time` seconds.
+        let mut skin = |drop: f64, time: f64| {
+            phase += hz * (1.0 + drop * (-t / time).exp()) / SR;
+            (TAU * phase).sin()
+        };
         match kind {
             Drum::Kick => {
-                phase += hz * (1.0 + 3.5 * (-t / 0.028).exp()) / SR;
                 let click = noise.white() * fall(0.006) * bright;
-                (1.6 * (TAU * phase).sin() * fall(decay)).tanh() + 0.3 * click
+                (1.6 * skin(3.5, 0.028) * fall(decay)).tanh() + 0.3 * click
             }
-            Drum::Tom => {
-                phase += hz * (1.0 + 0.7 * (-t / 0.05).exp()) / SR;
-                (TAU * phase).sin() * fall(decay) + 0.15 * noise.white() * fall(0.03)
+            Drum::Boom => {
+                let body = skin(1.2, 0.06) * fall(decay);
+                (1.3 * body).tanh() + 0.05 * noise.white() * fall(0.01)
+            }
+            Drum::Tom => skin(0.7, 0.05) * fall(decay) + 0.15 * noise.white() * fall(0.03),
+            Drum::Conga => skin(0.25, 0.015) * fall(decay) + 0.25 * noise.white() * fall(0.008),
+            Drum::Bongo => skin(0.35, 0.01) * fall(decay) + 0.35 * noise.white() * fall(0.006),
+            Drum::Timpani => {
+                let head = skin(0.08, 0.2);
+                second += hz * 1.5 / SR;
+                let above = (TAU * second).sin() * fall(decay * 0.6);
+                (head * fall(decay) + 0.4 * above + 0.2 * noise.white() * fall(0.02)) * 0.8
+            }
+            Drum::Taiko => {
+                let body = skin(0.9, 0.035) * fall(decay);
+                let slap = low.run(FilterKind::Low, noise.white()) * fall(0.09);
+                (1.8 * body).tanh() + 0.8 * slap
+            }
+            Drum::Impact => {
+                let body = skin(2.5, 0.09) * fall(decay);
+                let crash = low.run(FilterKind::Low, noise.white()) * fall(decay * 0.5);
+                (2.2 * (body + crash)).tanh()
             }
             Drum::Snare => {
-                phase += hz * (1.0 + 0.5 * (-t / 0.01).exp()) / SR;
+                let shell = skin(0.5, 0.01);
                 second += hz * 1.78 / SR;
-                let shell = ((TAU * phase).sin() + 0.6 * (TAU * second).sin()) * fall(decay * 0.5);
+                let shell = (shell + 0.6 * (TAU * second).sin()) * fall(decay * 0.5);
                 let wires = high.run(FilterKind::High, noise.white()) * fall(decay);
                 0.55 * shell + 0.65 * wires
             }
-            Drum::Hat | Drum::Cymbal => {
+            Drum::Hat
+            | Drum::OpenHat
+            | Drum::Cymbal
+            | Drum::Ride
+            | Drum::China
+            | Drum::Splash
+            | Drum::Triangle
+            | Drum::Anvil => {
                 let mut sum = 0.0;
                 for (p, f) in metal.iter_mut().zip(METAL) {
                     let step = f * hz / 205.3 / SR;
                     *p += step;
                     sum += square(*p, step.min(0.4), 0.5);
                 }
-                let hiss = if kind == Drum::Cymbal { 1.6 } else { 0.5 };
-                high.run(FilterKind::High, sum / 4.0 + hiss * noise.white()) * fall(decay) * 0.7
+                let (hiss, ping) = match kind {
+                    Drum::Cymbal | Drum::Splash => (1.6, 0.0),
+                    Drum::China => (2.2, 0.0),
+                    Drum::Ride => (0.3, 0.35),
+                    Drum::Triangle | Drum::Anvil => (0.05, 0.7),
+                    _ => (0.5, 0.0),
+                };
+                second += hz * 14.7 / SR;
+                let wash = high.run(FilterKind::High, sum / 4.0 + hiss * noise.white()) * 0.7;
+                (wash + ping * (TAU * second).sin()) * fall(decay)
+            }
+            Drum::Gong => {
+                // Partials far from whole multiples bloom after the strike.
+                phase += hz / SR;
+                second += hz * 1.47 / SR;
+                let shimmer = (TAU * second * 1.93 + 2.0 * (TAU * phase).sin()).sin();
+                let bloom = 1.0 - (-t / 0.25).exp();
+                ((TAU * phase).sin() + 0.6 * (TAU * second).sin() + 0.5 * bloom * shimmer)
+                    * fall(decay)
+                    * 0.6
             }
             Drum::Clap => {
                 // Several hands land a few milliseconds apart.
@@ -278,14 +376,35 @@ fn drum(i: &Instrument, e: &Event) -> impl FnMut(f64) -> f64 {
                 };
                 1.6 * band.run(FilterKind::Band, noise.white()) * burst
             }
+            Drum::Snap => 2.0 * band.run(FilterKind::Band, noise.white()) * fall(decay),
             Drum::Rim => {
                 phase += 1750.0 / SR;
                 second += hz / SR;
                 ((TAU * phase).sin() * 0.6 + triangle(second) * 0.5) * fall(decay)
             }
-            Drum::Shaker => {
+            Drum::Cowbell | Drum::Agogo => {
+                let ratio = if kind == Drum::Cowbell { 1.48 } else { 2.02 };
+                phase += hz / SR;
+                second += hz * ratio / SR;
+                let tone = square(phase, (hz / SR).min(0.4), 0.5)
+                    + square(second, (hz * ratio / SR).min(0.4), 0.5);
+                band.run(FilterKind::Band, tone) * fall(decay) * 0.8
+            }
+            Drum::Clave | Drum::Woodblock => {
+                let ratio = if kind == Drum::Clave { 1.0 } else { 2.57 };
+                phase += hz / SR;
+                second += hz * ratio / SR;
+                ((TAU * phase).sin() + 0.4 * (TAU * second).sin()) * fall(decay) * 0.8
+            }
+            Drum::Shaker | Drum::Cabasa | Drum::Tambourine => {
                 let swell = (t / 0.025).min(1.0);
-                1.4 * band.run(FilterKind::Band, noise.white()) * swell * fall(decay)
+                let jingle = if kind == Drum::Tambourine {
+                    phase += 5400.0 / SR;
+                    0.25 * (TAU * phase).sin() * (0.5 + 0.5 * (TAU * 31.0 * t).sin())
+                } else {
+                    0.0
+                };
+                (1.4 * band.run(FilterKind::Band, noise.white()) * swell + jingle) * fall(decay)
             }
         }
     }
@@ -408,7 +527,9 @@ fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
         let env = match i.wave {
             Wave::Drum => 1.0,
             // These decay on their own; the envelope only shapes the ends.
-            Wave::Pluck | Wave::Modal if i.material != Material::Organ => {
+            Wave::Pluck | Wave::Modal
+                if !matches!(i.material, Material::Organ | Material::Drawbar) =>
+            {
                 let attack = if i.attack > 0.0 {
                     (t / i.attack).min(1.0)
                 } else {
@@ -426,6 +547,11 @@ fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
         // A few milliseconds of fade keeps abrupt notes from clicking.
         let fade = ((len - n) as f64 / 96.0).min(1.0);
         let amp = env * e.level * fade * tremolo;
+        let carrier = if i.ring > 0.0 {
+            (TAU * freq * i.ring * t).sin()
+        } else {
+            1.0
+        };
         if let Some(f) = &i.filter {
             if n % 16 == 0 {
                 let octaves = f.sweep * progress
@@ -446,6 +572,10 @@ fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
             }
             if let Some(f) = &i.filter {
                 s = svf.run(f.kind, s);
+            }
+            s *= carrier;
+            if i.fold > 0.0 {
+                s = (s * (1.0 + 4.0 * i.fold) * std::f64::consts::FRAC_PI_2).sin();
             }
             if i.drive > 1.0 {
                 s = (s * i.drive).tanh() / i.drive.tanh();
@@ -513,6 +643,8 @@ fn schedule<'a>(score: &Score, parsed: &'a [Vec<Note>]) -> Vec<Vec<Placed<'a>>> 
 
 /// Renders the whole score, with its effects and loudness.
 pub fn render(score: &Score) -> Result<Audio> {
+    let prepared = quality::prepare(score);
+    let score = prepared.as_ref();
     let parsed = score.parse()?;
     let spb = 60.0 / score.bpm;
     let placed = schedule(score, &parsed);
@@ -544,18 +676,62 @@ pub fn render(score: &Score) -> Result<Audio> {
         for p in notes {
             let level = p.velocity / (p.note.pitches.len() as f64).sqrt();
             for (k, &hz) in p.note.pitches.iter().enumerate() {
+                // A sound chip has one voice to spare, so chords are arpeggiated.
+                let i = &track.instrument;
+                let chord = p.note.pitches.len();
+                if score.quality == Quality::Retro && chord > 1 && i.wave != Wave::Drum {
+                    let step = 0.03;
+                    let steps = (p.note.beats * spb / step).ceil() as usize;
+                    for n in (k..steps).step_by(chord) {
+                        let event = Event {
+                            hz,
+                            gate: step,
+                            level: p.velocity * 0.8,
+                            seed: p.seed | n as u64,
+                        };
+                        let short = Instrument {
+                            release: 0.004,
+                            ..i.clone()
+                        };
+                        voice(
+                            &short,
+                            &event,
+                            &mut bus,
+                            ((p.at + n as f64 * step) * SR) as usize,
+                        );
+                    }
+                    continue;
+                }
                 let event = Event {
                     hz,
                     gate: p.note.beats * spb,
                     level,
                     seed: p.seed | k as u64,
                 };
-                voice(&track.instrument, &event, &mut bus, (p.at * SR) as usize);
+                voice(i, &event, &mut bus, (p.at * SR) as usize);
+                if i.layer > 0.0 {
+                    let above = Event {
+                        hz: (hz * 2f64.powf(i.interval / 12.0)).clamp(10.0, SR * 0.45),
+                        level: level * i.layer,
+                        seed: event.seed ^ 0x9e37,
+                        ..event
+                    };
+                    voice(i, &above, &mut bus, (p.at * SR) as usize);
+                }
             }
+        }
+        if track.instrument.vowel != Vowel::None {
+            fx::formant(&mut bus, track.instrument.vowel);
+        }
+        if track.instrument.amp > 0.0 {
+            fx::amp(&mut bus, track.instrument.amp);
         }
         if track.instrument.chorus > 0.0 {
             fx::chorus(&mut bus, track.instrument.chorus);
         }
+        let pitches: Vec<f64> = notes.iter().flat_map(|p| p.note.pitches.clone()).collect();
+        let middle = pitches.iter().sum::<f64>() / pitches.len().max(1) as f64;
+        quality::mix_track(score.quality, &track.instrument, middle, &mut bus);
         // Balance control with equal power; center leaves both sides alone.
         let angle = (track.pan + 1.0) * FRAC_PI_4;
         let scale = track.gain * std::f64::consts::FRAC_1_SQRT_2;

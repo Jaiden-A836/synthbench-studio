@@ -7,10 +7,22 @@ cargo run --release                 # open the studio window
 cargo install --path .              # install the command
 ```
 
+## Quality
+
+Pick one in the window, or with `--quality` (`-q`) on any command; scores store it as `"quality"`.
+
+| Tier | Sound |
+| --- | --- |
+| `epic` (default) | per-track EQ, compression, saturation and doubling; multiband mastering, early reflections, wide stereo |
+| `high` | per-track and master EQ and compression |
+| `medium` | the plain synthesizer |
+| `low` | narrow band, nearly mono, coarse |
+| `retro` | 8-bit sound chip: square, triangle and noise voices, arpeggiated chords, mono |
+
 ## Studio window
 
 - Three modes: Sound effects, Music, Ambience.
-- Pick a kind or style and a feeling, or type a description such as "sad rainy piano".
+- Search or browse by family, press "Surprise me", or type a description such as "sad rainy piano".
 - Waveform (click to seek), spectrogram, history, and an editor for the score behind the sound.
 - Every Generate uses a new seed unless "keep" is ticked.
 - Space plays and stops; G generates.
@@ -27,13 +39,26 @@ synthbench-studio render examples/theme.json
 my-program | synthbench-studio render -     # score from any language
 ```
 
-| | Choices |
-| --- | --- |
-| `sfx` | confirm, error, click, hover, notify, alarm, coin, powerup, levelup, heal, magic, teleport, jump, land, step, door, laser, blaster, sword, hit, explosion, whoosh, drop, bubble, engine, thunder |
-| `music` | cinematic, lofi, synthwave, chiptune, ambient, jazz, pop, classical |
-| `ambience` | rain, storm, wind, ocean, stream, fire, forest, night, cave, city, space, drone |
-| `--mood` | neutral, happy, energetic, epic, calm, dreamy, romantic, nostalgic, sad, mysterious, tense, dark |
-| instruments | `synthbench-studio instruments` |
+| Library | Size | Examples |
+| --- | --- | --- |
+| `music` styles | 137 | cinematic, battle, boss, metal, djent, dnb, trap, lofi, jazz, salsa, japanese, horror |
+| `--mood` feelings | 48 | fierce, triumphant, peaceful, melancholy, sneaky, ominous, futuristic |
+| instruments | 248 | distortion_guitar, slap_bass, violins, sitar, choir, supersaw |
+| `sfx` effects | 213 | ui, game, weapons, combat, magic, sci-fi, creatures, vehicles, foley, cartoon |
+| `ambience` scenes | 72 | weather, nature, water, urban, underground, sci-fi, noise |
+
+`synthbench-studio list` prints every name.
+
+```sh
+synthbench-studio music battle --blend metal --intensity 0.9 --mood fierce
+synthbench-studio music djent --lead wide.octave_up.violins
+synthbench-studio ambience rain --with fire --with night
+```
+
+- **Intensity** (0 to 1) changes tempo, density and which parts play.
+- **Blend** takes the drums, bass and part of the tempo from a second style.
+- **Modifiers** reshape any instrument: `distorted.`, `dark.`, `wide.`, `echoing.`, `lofi.` and more, stacked with dots.
+- **Layers** add up to any number of scenes with `--with` (three in the window).
 
 Without `--seed` a new one is chosen and printed. `-o`, `--dir`, `--save-score`, `--force` and `--play` work with every command; existing files are not overwritten without `--force`.
 
@@ -42,9 +67,9 @@ Descriptions are matched by keyword, not by a language model. Words it does not 
 ## How it works
 
 - **Sound effects** layer transient, body and tail. Each kind has several designs; the seed picks and varies one.
-- **Music** builds a song form (intro, sections, outro), a functional chord progression with voice leading per section, motif-based melody, bass, arpeggios and drum patterns with fills, swing and humanized timing. Moods set tempo, mode, brightness, density and space.
+- **Music** builds one of several song forms (intro, verses, builds, outro), a functional chord progression with voice leading per section, motif-based melody, bass lines, guitar riffs, arpeggios and drum grooves with fills, swing and humanized timing. Moods set tempo, mode, brightness, density and space.
 - **Ambience** combines filtered noise beds with randomly scattered events.
-- **Synthesis:** PolyBLEP oscillators with unison, FM, Karplus-Strong strings, modal and additive resonators, drum synthesis, state-variable filters.
+- **Synthesis:** PolyBLEP oscillators with unison, FM, Karplus-Strong strings, modal and additive resonators, drum synthesis, wavefolding, ring modulation, vocal formants, amplifier distortion, state-variable filters.
 - **Mastering:** chorus, echo, feedback delay network reverb, compression, BS.1770 loudness targeting and a look-ahead limiter.
 
 These are standard published techniques implemented here; no third-party synth code is copied.

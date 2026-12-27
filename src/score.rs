@@ -4,12 +4,14 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::quality::Quality;
+
 /// Longest sound that can be rendered, in seconds.
 pub const MAX_SECONDS: f64 = 600.0;
-const MAX_TRACKS: usize = 64;
+const MAX_TRACKS: usize = 512;
 const MAX_NOTES: usize = 100_000;
 /// Total length of all notes, which bounds the rendering work.
-const MAX_VOICE_SECONDS: f64 = 7200.0;
+const MAX_VOICE_SECONDS: f64 = 60_000.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -28,6 +30,8 @@ pub struct Score {
     pub loudness: Option<f64>,
     /// Seconds of crossfade that make the result loop without a seam; 0 is off.
     pub loop_fade: f64,
+    /// How polished the result sounds.
+    pub quality: Quality,
     pub tracks: Vec<Track>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub echo: Option<Echo>,
@@ -45,6 +49,7 @@ impl Default for Score {
             humanize: 0.0,
             loudness: None,
             loop_fade: 0.0,
+            quality: Quality::default(),
             tracks: Vec::new(),
             echo: None,
             reverb: None,
@@ -105,35 +110,50 @@ pub enum Wave {
     Drum,
 }
 
-/// Partial structure used by [`Wave::Modal`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Material {
-    #[default]
-    Piano,
-    Marimba,
-    Vibraphone,
-    Bell,
-    Glass,
-    Kalimba,
-    Wood,
-    Metal,
-    Organ,
+macro_rules! named {
+    ($(#[$meta:meta])* $name:ident: $first:ident $first_name:literal, $($variant:ident $text:literal),+) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum $name {
+            #[default]
+            $first,
+            $($variant),+
+        }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[Self::$first, $(Self::$variant),+];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    Self::$first => $first_name,
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+    };
 }
 
-/// Drum used by [`Wave::Drum`]; the note's pitch tunes it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Drum {
-    #[default]
-    Kick,
-    Snare,
-    Hat,
-    Clap,
-    Tom,
-    Cymbal,
-    Rim,
-    Shaker,
+named! {
+    /// Partial structure used by [`Wave::Modal`].
+    Material: Piano "piano", Marimba "marimba", Vibraphone "vibraphone", Bell "bell",
+    Glass "glass", Kalimba "kalimba", Wood "wood", Metal "metal", Organ "organ",
+    Drawbar "drawbar", Bar "bar", Bowl "bowl", Tube "tube", Chime "chime", Steelpan "steelpan"
+}
+
+named! {
+    /// Drum used by [`Wave::Drum`]; the note's pitch tunes it.
+    Drum: Kick "kick", Snare "snare", Hat "hat", Clap "clap", Tom "tom", Cymbal "cymbal",
+    Rim "rim", Shaker "shaker", OpenHat "openhat", Ride "ride", China "china",
+    Splash "splash", Cowbell "cowbell", Tambourine "tambourine", Clave "clave",
+    Woodblock "woodblock", Conga "conga", Bongo "bongo", Timpani "timpani", Taiko "taiko",
+    Gong "gong", Triangle "triangle", Snap "snap", Agogo "agogo", Cabasa "cabasa",
+    Anvil "anvil", Impact "impact", Boom "boom"
+}
+
+named! {
+    /// Vocal formants applied to a whole track.
+    Vowel: None "none", A "a", E "e", I "i", O "o", U "u"
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +207,17 @@ pub struct Instrument {
     pub drive: f64,
     /// Bit depth of the crusher; 0 is off.
     pub crush: u32,
+    /// Semitones above the note of a second layer.
+    pub interval: f64,
+    /// Level of that second layer; 0 is off.
+    pub layer: f64,
+    /// Ring modulation with a sine at this multiple of the note; 0 is off.
+    pub ring: f64,
+    /// Wavefolding, 0 to 1.
+    pub fold: f64,
+    /// Amplifier and speaker cabinet on the whole track, 0 to 1.
+    pub amp: f64,
+    pub vowel: Vowel,
 }
 
 impl Default for Instrument {
@@ -221,6 +252,12 @@ impl Default for Instrument {
             filter: None,
             drive: 1.0,
             crush: 0,
+            interval: 0.0,
+            layer: 0.0,
+            ring: 0.0,
+            fold: 0.0,
+            amp: 0.0,
+            vowel: Vowel::None,
         }
     }
 }
@@ -425,6 +462,11 @@ impl Instrument {
         check("chorus", self.chorus, 0.0, 1.0)?;
         check("send", self.send, 0.0, 2.0)?;
         check("drive", self.drive, 1.0, 20.0)?;
+        check("interval", self.interval, -48.0, 48.0)?;
+        check("layer", self.layer, 0.0, 1.0)?;
+        check("ring", self.ring, 0.0, 32.0)?;
+        check("fold", self.fold, 0.0, 1.0)?;
+        check("amp", self.amp, 0.0, 1.0)?;
         ensure!(
             self.crush == 0 || (2..=16).contains(&self.crush),
             "crush must be 0 or 2 to 16"
@@ -500,7 +542,12 @@ impl Score {
                 count = count.saturating_add(voices);
                 voiced += voices as f64
                     * (note.beats * spb + track.instrument.tail())
-                    * f64::from(track.instrument.unison.max(1));
+                    * f64::from(track.instrument.unison.max(1))
+                    * if track.instrument.layer > 0.0 {
+                        2.0
+                    } else {
+                        1.0
+                    };
             }
             ensure!(
                 count <= MAX_NOTES && voiced <= MAX_VOICE_SECONDS,

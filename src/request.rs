@@ -9,7 +9,7 @@ use clap::ValueEnum;
 use crate::mood::Mood;
 use crate::music::{self, Style};
 use crate::score::Score;
-use crate::{ambience, seed_from, sfx};
+use crate::{ambience, instruments, seed_from, sfx};
 
 #[derive(Debug, Clone)]
 pub enum Request {
@@ -23,6 +23,8 @@ pub enum Request {
         mood: Mood,
         seconds: f64,
         looped: bool,
+        /// Other scenes layered on top.
+        with: Vec<ambience::Kind>,
     },
 }
 
@@ -36,7 +38,11 @@ impl Request {
                 mood,
                 seconds,
                 looped,
-            } => ambience::generate(*kind, *mood, seed, *seconds, *looped),
+                with,
+            } => {
+                let kinds: Vec<_> = std::iter::once(*kind).chain(with.iter().copied()).collect();
+                ambience::mix(&kinds, *mood, seed, *seconds, *looped)
+            }
         }
     }
 }
@@ -52,155 +58,108 @@ pub fn random_seed() -> String {
     format!("{:08x}", mixed >> 32 ^ mixed & 0xffff_ffff)
 }
 
-const MOODS: &[(&str, Mood)] = &[
-    ("happy", Mood::Happy),
-    ("joy", Mood::Happy),
-    ("cheerful", Mood::Happy),
-    ("upbeat", Mood::Happy),
-    ("fun", Mood::Happy),
-    ("energetic", Mood::Energetic),
-    ("excit", Mood::Energetic),
-    ("fast", Mood::Energetic),
-    ("hype", Mood::Energetic),
-    ("battle", Mood::Energetic),
-    ("epic", Mood::Epic),
-    ("heroic", Mood::Epic),
-    ("huge", Mood::Epic),
-    ("triumph", Mood::Epic),
-    ("calm", Mood::Calm),
-    ("relax", Mood::Calm),
-    ("peace", Mood::Calm),
-    ("chill", Mood::Calm),
-    ("cozy", Mood::Calm),
-    ("soft", Mood::Calm),
-    ("gentle", Mood::Calm),
-    ("dream", Mood::Dreamy),
-    ("float", Mood::Dreamy),
-    ("magical", Mood::Dreamy),
-    ("romantic", Mood::Romantic),
-    ("love", Mood::Romantic),
-    ("warm", Mood::Romantic),
-    ("nostalg", Mood::Nostalgic),
-    ("memor", Mood::Nostalgic),
-    ("retro", Mood::Nostalgic),
-    ("sad", Mood::Sad),
-    ("melanchol", Mood::Sad),
-    ("lonely", Mood::Sad),
-    ("grief", Mood::Sad),
-    ("myster", Mood::Mysterious),
-    ("curious", Mood::Mysterious),
-    ("eerie", Mood::Mysterious),
-    ("tense", Mood::Tense),
-    ("suspense", Mood::Tense),
-    ("anxious", Mood::Tense),
-    ("danger", Mood::Tense),
-    ("chase", Mood::Tense),
-    ("dark", Mood::Dark),
-    ("evil", Mood::Dark),
-    ("scary", Mood::Dark),
-    ("horror", Mood::Dark),
-    ("angry", Mood::Dark),
-];
+/// The words of a description.
+struct Words(Vec<String>);
 
-/// Words that mean a kind the lists do not name.
-const SFX_WORDS: &[(&str, sfx::Kind)] = &[
-    ("button", sfx::Kind::Click),
-    ("success", sfx::Kind::Confirm),
-    ("fail", sfx::Kind::Error),
-    ("wrong", sfx::Kind::Error),
-    ("notification", sfx::Kind::Notify),
-    ("pickup", sfx::Kind::Coin),
-    ("spell", sfx::Kind::Magic),
-    ("portal", sfx::Kind::Teleport),
-    ("footstep", sfx::Kind::Step),
-    ("shot", sfx::Kind::Blaster),
-    ("gun", sfx::Kind::Blaster),
-    ("slash", sfx::Kind::Sword),
-    ("punch", sfx::Kind::Hit),
-    ("boom", sfx::Kind::Explosion),
-    ("swoosh", sfx::Kind::Whoosh),
-    ("siren", sfx::Kind::Alarm),
-];
+impl Words {
+    fn new(text: &str) -> Self {
+        Self(
+            text.to_lowercase()
+                .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '&'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
 
-const AMBIENCE_WORDS: &[(&str, ambience::Kind)] = &[
-    ("beach", ambience::Kind::Ocean),
-    ("sea", ambience::Kind::Ocean),
-    ("waves", ambience::Kind::Ocean),
-    ("river", ambience::Kind::Stream),
-    ("creek", ambience::Kind::Stream),
-    ("campfire", ambience::Kind::Fire),
-    ("fireplace", ambience::Kind::Fire),
-    ("jungle", ambience::Kind::Forest),
-    ("birds", ambience::Kind::Forest),
-    ("crickets", ambience::Kind::Night),
-    ("dungeon", ambience::Kind::Cave),
-    ("street", ambience::Kind::City),
-    ("traffic", ambience::Kind::City),
-    ("thunderstorm", ambience::Kind::Storm),
-];
+    /// A word matches a term it starts with, so "rainy" finds "rain".
+    fn has(&self, term: &str) -> bool {
+        self.0
+            .iter()
+            .any(|w| w == term || term.len() > 3 && w.starts_with(term))
+    }
 
-const STYLE_WORDS: &[(&str, Style)] = &[
-    ("orchestra", Style::Cinematic),
-    ("film", Style::Cinematic),
-    ("lo-fi", Style::Lofi),
-    ("study", Style::Lofi),
-    ("80s", Style::Synthwave),
-    ("neon", Style::Synthwave),
-    ("8-bit", Style::Chiptune),
-    ("8bit", Style::Chiptune),
-    ("arcade", Style::Chiptune),
-    ("meditat", Style::Ambient),
-    ("swing", Style::Jazz),
-    ("baroque", Style::Classical),
-];
+    /// Whether a name such as `war-drums` or `steel_guitar` is in the text,
+    /// either as written or as its separate words.
+    fn names(&self, name: &str) -> bool {
+        self.has(name) || name.split(['-', '_']).all(|part| self.has(part))
+    }
+
+    /// How well an entry fits: a longer name beats a shorter one, and a name
+    /// beats one of the other words for it.
+    fn score(&self, name: &str, words: &str) -> usize {
+        if self.names(name) {
+            10 + name.len()
+        } else {
+            words
+                .split_whitespace()
+                .filter(|w| self.names(w))
+                .map(str::len)
+                .max()
+                .unwrap_or(0)
+        }
+    }
+
+    /// Entries that fit, best first.
+    fn best<T: Copy>(
+        &self,
+        all: &[T],
+        entry: impl Fn(T) -> (&'static str, &'static str),
+    ) -> Vec<(usize, T)> {
+        let mut found: Vec<(usize, T)> = all
+            .iter()
+            .map(|&item| {
+                let (name, words) = entry(item);
+                (self.score(name, words), item)
+            })
+            .filter(|(score, _)| *score > 0)
+            .collect();
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        found
+    }
+}
+
+/// Instruments the text names, with any modifier words put in front.
+fn instruments_in(words: &Words) -> Vec<String> {
+    let mut found: Vec<&str> = instruments::families()
+        .filter(|family| *family != "fx")
+        .flat_map(instruments::family)
+        .filter(|name| words.names(name))
+        .collect();
+    // "steel guitar" should not also count as "guitar".
+    let all = found.clone();
+    found.retain(|name| {
+        !all.iter()
+            .any(|other| other != name && other.split('_').any(|part| part == *name))
+    });
+    if words.has("sax") && !found.iter().any(|n| n.ends_with("sax")) {
+        found.push("alto_sax");
+    }
+    let modifier = instruments::MODIFIERS
+        .iter()
+        .map(|m| m.0)
+        // These are read as feelings instead.
+        .filter(|m| !matches!(*m, "dark" | "soft" | "bright" | "power"))
+        .find(|m| words.has(m));
+    found
+        .into_iter()
+        .map(|name| modifier.map_or_else(|| name.to_owned(), |m| format!("{m}.{name}")))
+        .collect()
+}
 
 /// Reads a description such as "sad rainy piano at night". Words it does not
 /// know are ignored; the result says what was understood.
 pub fn from_description(text: &str) -> (Request, String) {
-    let text = text.to_lowercase();
-    let words: Vec<&str> = text
-        .split(|c: char| !(c.is_alphanumeric() || c == '-'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    // A word matches a term it starts with, so "rainy" finds "rain".
-    let has = |term: &str| {
-        words
-            .iter()
-            .any(|w| *w == term || term.len() > 3 && w.starts_with(term))
-    };
-    let mood = MOODS
-        .iter()
-        .find(|(term, _)| has(term))
+    let words = Words::new(text);
+    let mood = words
+        .best(Mood::value_variants(), |m| (m.name(), m.words()))
+        .first()
         .map_or(Mood::Neutral, |m| m.1);
-    let style = Style::value_variants()
-        .iter()
-        .copied()
-        .find(|s| has(s.name()))
-        .or_else(|| STYLE_WORDS.iter().find(|w| has(w.0)).map(|w| w.1));
-    let instruments: Vec<&str> = crate::instruments::NAMES
-        .into_iter()
-        .filter(|name| name.split('_').any(|part| part.len() > 3 && has(part)))
-        .collect();
-    let scene = AMBIENCE_WORDS
-        .iter()
-        .find(|w| has(w.0))
-        .map(|w| w.1)
-        .or_else(|| {
-            ambience::Kind::value_variants()
-                .iter()
-                .copied()
-                .find(|k| has(k.name()))
-        });
-    let effect = sfx::Kind::value_variants()
-        .iter()
-        .copied()
-        .find(|k| has(k.name()))
-        .or_else(|| SFX_WORDS.iter().find(|w| has(w.0)).map(|w| w.1));
-    let musical = style.is_some()
-        || !instruments.is_empty()
-        || ["music", "song", "tune", "melody", "theme", "track", "beat"]
-            .iter()
-            .any(|w| has(w));
+    let styles = words.best(Style::value_variants(), |s| (s.name(), s.words()));
+    let scenes = words.best(ambience::Kind::value_variants(), |k| (k.name(), k.words()));
+    let effects = words.best(sfx::Kind::value_variants(), |k| (k.name(), k.words()));
+    let instruments = instruments_in(&words);
+    let effect_score = effects.first().map_or(0, |e| e.0);
     let soundscape = [
         "ambience",
         "ambient-sound",
@@ -209,43 +168,75 @@ pub fn from_description(text: &str) -> (Request, String) {
         "soundscape",
     ]
     .iter()
-    .any(|w| has(w));
+    .any(|w| words.has(w));
+    let music_word = ["music", "song", "tune", "melody", "theme", "track", "beat"]
+        .iter()
+        .any(|w| words.has(w));
+    // Asking for ambience outranks a style word such as "house".
+    let musical = music_word
+        || !(soundscape && !scenes.is_empty())
+            && (!instruments.is_empty() || styles.first().is_some_and(|s| s.0 >= effect_score));
 
     if !musical {
-        if let Some(kind) = effect.filter(|_| !soundscape) {
+        if let Some(&(_, kind)) = effects.first().filter(|_| !soundscape) {
             let request = Request::Sfx { kind, mood };
             let heard = format!("{} effect, {} mood", kind.name(), mood.name());
             return (request, heard);
         }
-        if let Some(kind) = scene {
+        if let Some(&(_, kind)) = scenes.first() {
+            // Further places or weather are layered on top.
+            let with: Vec<ambience::Kind> = scenes.iter().skip(1).take(2).map(|s| s.1).collect();
+            let mut heard = format!("{} ambience, {} mood", kind.name(), mood.name());
+            for extra in &with {
+                heard = format!("{heard}, with {}", extra.name());
+            }
             let request = Request::Ambience {
                 kind,
                 mood,
                 seconds: 20.0,
                 looped: false,
+                with,
             };
-            let heard = format!("{} ambience, {} mood", kind.name(), mood.name());
             return (request, heard);
         }
     }
-    let style = style.unwrap_or(match mood {
-        Mood::Calm | Mood::Dreamy => Style::Ambient,
-        Mood::Energetic => Style::Synthwave,
-        Mood::Nostalgic => Style::Lofi,
-        Mood::Happy => Style::Pop,
-        Mood::Romantic => Style::Classical,
-        _ => Style::Cinematic,
-    });
+    let style = styles.first().map_or_else(
+        || match mood.group() {
+            "gentle" => Style::Ambient,
+            "intense" => Style::Metal,
+            "wistful" => Style::Lofi,
+            "bright" => Style::Pop,
+            _ => Style::Cinematic,
+        },
+        |s| s.1,
+    );
+    let blend = styles.get(1).map(|s| s.1);
+    let intense = ["heavy", "hard", "intense", "extreme", "brutal", "massive"]
+        .iter()
+        .any(|w| words.has(w));
+    let gentle = ["gentle", "light", "quiet", "subtle", "mellow"]
+        .iter()
+        .any(|w| words.has(w));
     let options = music::Options {
         style,
         mood,
-        lead: instruments.first().map(|&s| s.to_owned()),
-        chords: instruments.get(1).map(|&s| s.to_owned()),
+        blend,
+        intensity: match (intense, gentle) {
+            (true, false) => 0.9,
+            (false, true) => 0.2,
+            _ => 0.5,
+        },
+        lead: instruments.first().cloned(),
+        chords: instruments.get(1).cloned(),
+        bass: instruments.iter().find(|n| n.ends_with("bass")).cloned(),
         ..music::Options::default()
     };
     let mut heard = format!("{} music, {} mood", style.name(), mood.name());
     if !instruments.is_empty() {
         heard = format!("{heard}, {}", instruments.join(" + "));
+    }
+    if let Some(blend) = blend {
+        heard = format!("{heard}, {} rhythm", blend.name());
     }
     (Request::Music(options), heard)
 }

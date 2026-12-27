@@ -1,45 +1,18 @@
 //! Composes a piece from a style, a mood and a seed: a song form made of
 //! sections, functional chord progressions with voice leading, motif-based
-//! melody, bass, arpeggios and drums.
+//! melody, bass lines, riffs, arpeggios and drums.
 
 use std::collections::HashMap;
-
-use clap::ValueEnum;
 
 use crate::instruments;
 use crate::mood::{Character, Mood};
 use crate::score::{Drum, Echo, Instrument, Reverb, Score, Track};
 use crate::seed_from;
+use crate::spec;
+pub use crate::styles::Style;
+use crate::styles::{Piece, FAMILIES, GROOVES, KITS};
 use crate::theory::{note_name, progression, voice_lead};
 pub use crate::theory::{Key, Mode};
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-pub enum Style {
-    #[default]
-    Cinematic,
-    Lofi,
-    Synthwave,
-    Chiptune,
-    Ambient,
-    Jazz,
-    Pop,
-    Classical,
-}
-
-impl Style {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cinematic => "cinematic",
-            Self::Lofi => "lofi",
-            Self::Synthwave => "synthwave",
-            Self::Chiptune => "chiptune",
-            Self::Ambient => "ambient",
-            Self::Jazz => "jazz",
-            Self::Pop => "pop",
-            Self::Classical => "classical",
-        }
-    }
-}
 
 /// What to compose. Unset parts are chosen by the seed.
 #[derive(Debug, Clone)]
@@ -53,6 +26,10 @@ pub struct Options {
     pub chords: Option<String>,
     pub bass: Option<String>,
     pub drums: bool,
+    /// How hard the piece is played, 0 to 1; 0.5 is the style as written.
+    pub intensity: f64,
+    /// A second style to take the rhythm section from.
+    pub blend: Option<Style>,
 }
 
 impl Default for Options {
@@ -67,193 +44,44 @@ impl Default for Options {
             chords: None,
             bass: None,
             drums: true,
+            intensity: 0.5,
+            blend: None,
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Comp {
-    /// Held chords.
-    Sustain,
-    /// One strum or stab per half bar, with syncopation.
-    Stab,
-    /// Broken chord in eighths.
-    Broken,
-    /// Eighth-note pulse.
-    Pulse,
-}
+/// A style spec laid over its family's.
+struct Palette(String);
 
-struct Palette {
-    bpm: (f64, f64),
-    modes: &'static [Mode],
-    leads: &'static [&'static str],
-    chords: &'static [&'static str],
-    basses: &'static [&'static str],
-    arps: &'static [&'static str],
-    comps: &'static [Comp],
-    /// Notes per chord.
-    size: usize,
-    swing: f64,
-    reverb: (f64, f64),
-    echo: f64,
-    loudness: f64,
-    /// Kick, snare and hat patterns over 16 steps.
-    beats: &'static [[&'static str; 3]],
-    snare: Drum,
-}
+impl Palette {
+    fn new(style: Style) -> Self {
+        let family = FAMILIES
+            .iter()
+            .find(|(name, _)| *name == style.group())
+            .map_or("", |f| f.1);
+        Self(format!("{family} {}", style.spec()))
+    }
 
-fn palette(style: Style) -> Palette {
-    use Mode::{Dorian, Lydian, Major, Minor, Mixolydian};
-    let base = Palette {
-        bpm: (90.0, 110.0),
-        modes: &[Major, Minor],
-        leads: &["piano"],
-        chords: &["strings"],
-        basses: &["upright_bass"],
-        arps: &["harp"],
-        comps: &[Comp::Sustain],
-        size: 3,
-        swing: 0.0,
-        reverb: (0.5, 0.2),
-        echo: 0.08,
-        loudness: -16.0,
-        beats: &[],
-        snare: Drum::Snare,
-    };
-    match style {
-        Style::Cinematic => Palette {
-            bpm: (72.0, 104.0),
-            modes: &[Minor, Dorian, Major, Lydian],
-            leads: &["brass", "strings", "flute", "piano", "choir_pad"],
-            chords: &["strings", "choir_pad", "warm_pad"],
-            basses: &["sub_bass", "synth_bass"],
-            arps: &["harp", "pizzicato", "piano"],
-            comps: &[Comp::Sustain, Comp::Pulse],
-            reverb: (0.8, 0.3),
-            beats: &[
-                ["x.......x.......", "............x...", "................"],
-                ["x.....x.x.....x.", "........x.......", "................"],
-                ["x..x..x.x..x..x.", "....x.......x...", "................"],
-            ],
-            ..base
-        },
-        Style::Lofi => Palette {
-            bpm: (68.0, 88.0),
-            modes: &[Dorian, Minor, Major],
-            leads: &["epiano", "vibraphone", "guitar", "flute", "kalimba"],
-            chords: &["epiano", "piano", "guitar"],
-            basses: &["upright_bass", "sub_bass"],
-            arps: &["kalimba", "vibraphone"],
-            comps: &[Comp::Sustain, Comp::Stab, Comp::Broken],
-            size: 4,
-            swing: 0.24,
-            reverb: (0.4, 0.18),
-            beats: &[
-                ["x......x..x.....", "....x.......x...", "x.x.x.x.x.x.x.x."],
-                ["x.........x..x..", "....x.......x...", "x.x.x.xxx.x.x.x."],
-                ["x..x......x.....", "....x.......x..x", "..x...x...x...x."],
-            ],
-            ..base
-        },
-        Style::Synthwave => Palette {
-            bpm: (92.0, 118.0),
-            modes: &[Minor, Dorian, Mixolydian],
-            leads: &["lead", "supersaw", "pluck_synth"],
-            chords: &["warm_pad", "supersaw"],
-            basses: &["synth_bass"],
-            arps: &["pluck_synth", "glockenspiel"],
-            comps: &[Comp::Sustain, Comp::Pulse],
-            reverb: (0.6, 0.22),
-            echo: 0.18,
-            loudness: -15.0,
-            beats: &[
-                ["x...x...x...x...", "....x.......x...", "..x...x...x...x."],
-                ["x.......x.x.....", "....x.......x...", "x.x.x.x.x.x.x.x."],
-            ],
-            snare: Drum::Clap,
-            ..base
-        },
-        Style::Chiptune => Palette {
-            bpm: (120.0, 160.0),
-            modes: &[Major, Mixolydian, Minor],
-            leads: &["chip_lead"],
-            chords: &["chip_lead"],
-            basses: &["chip_bass"],
-            arps: &["chip_lead"],
-            comps: &[Comp::Broken, Comp::Stab],
-            reverb: (0.15, 0.06),
-            echo: 0.1,
-            loudness: -15.0,
-            beats: &[
-                ["x.......x.......", "....x.......x...", "x.x.x.x.x.x.x.x."],
-                ["x.....x.x.....x.", "....x.......x...", "xxxxxxxxxxxxxxxx"],
-                ["x..x..x.x..x..x.", "....x.......x..x", "..x...x...x...x."],
-            ],
-            ..base
-        },
-        Style::Ambient => Palette {
-            bpm: (54.0, 72.0),
-            modes: &[Lydian, Major, Dorian, Minor],
-            leads: &["bell", "glass_pad", "music_box", "flute", "vibraphone"],
-            chords: &["warm_pad", "glass_pad", "choir_pad"],
-            basses: &["sub_bass"],
-            arps: &["harp", "kalimba", "music_box"],
-            comps: &[Comp::Sustain],
-            size: 4,
-            reverb: (0.92, 0.42),
-            echo: 0.2,
-            loudness: -18.0,
-            ..base
-        },
-        Style::Jazz => Palette {
-            bpm: (88.0, 140.0),
-            modes: &[Dorian, Major, Mixolydian, Minor],
-            leads: &["vibraphone", "piano", "clarinet", "flute"],
-            chords: &["piano", "epiano", "guitar"],
-            basses: &["upright_bass"],
-            arps: &["piano"],
-            comps: &[Comp::Stab],
-            size: 4,
-            swing: 0.33,
-            reverb: (0.35, 0.16),
-            loudness: -17.0,
-            beats: &[
-                ["x.......x.......", "..........x.....", "x...x.x.x...x.x."],
-                ["................", "......x.......x.", "x...x.x.x...x.x."],
-            ],
-            snare: Drum::Rim,
-            ..base
-        },
-        Style::Pop => Palette {
-            bpm: (96.0, 128.0),
-            modes: &[Major, Minor, Mixolydian],
-            leads: &["piano", "supersaw", "steel_guitar", "marimba", "lead"],
-            chords: &["steel_guitar", "piano", "warm_pad"],
-            basses: &["synth_bass", "upright_bass"],
-            arps: &["marimba", "pluck_synth"],
-            comps: &[Comp::Stab, Comp::Pulse, Comp::Broken],
-            loudness: -15.0,
-            beats: &[
-                ["x.......x.x.....", "....x.......x...", "x.x.x.x.x.x.x.x."],
-                ["x...x...x...x...", "....x.......x...", "..x...x...x...x."],
-                ["x.....x.x..x....", "....x.......x...", "x.xxx.x.x.xxx.x."],
-            ],
-            snare: Drum::Clap,
-            ..base
-        },
-        Style::Classical => Palette {
-            bpm: (72.0, 120.0),
-            modes: &[Major, Minor],
-            leads: &["piano", "flute", "clarinet", "strings"],
-            chords: &["piano", "strings", "harp"],
-            basses: &["upright_bass", "strings"],
-            arps: &["piano", "harp"],
-            comps: &[Comp::Broken, Comp::Sustain],
-            reverb: (0.7, 0.25),
-            echo: 0.0,
-            loudness: -18.0,
-            ..base
-        },
+    fn text(&self, key: &str) -> &str {
+        spec::get(&self.0, key).unwrap_or("")
+    }
+
+    fn number(&self, key: &str, default: f64) -> f64 {
+        spec::get(&self.0, key).map_or(default, |v| spec::number(v, || 0.5))
+    }
+
+    /// Both values of a pair such as a tempo range.
+    fn pair(&self, key: &str) -> (f64, f64) {
+        let mut parts = self.text(key).split(',').map(|v| spec::number(v, || 0.5));
+        let first = parts.next().unwrap_or(0.0);
+        (first, parts.next().unwrap_or(first))
+    }
+
+    fn list(&self, key: &str) -> Vec<&str> {
+        self.text(key)
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .collect()
     }
 }
 
@@ -266,7 +94,53 @@ struct Section {
     energy: f64,
 }
 
-fn form(bars: u32) -> Vec<Section> {
+type Plan = &'static [(char, f64)];
+
+/// Orders of verses (A), choruses (B), bridges (C) and builds (D).
+const FORMS: &[Plan] = &[
+    &[
+        ('A', 0.6),
+        ('B', 0.95),
+        ('A', 0.7),
+        ('B', 1.0),
+        ('C', 0.45),
+        ('B', 1.0),
+    ],
+    &[
+        ('A', 0.65),
+        ('A', 0.75),
+        ('B', 0.9),
+        ('A', 0.85),
+        ('C', 0.5),
+        ('A', 1.0),
+    ],
+    &[
+        ('A', 0.55),
+        ('D', 0.75),
+        ('B', 1.0),
+        ('C', 0.45),
+        ('D', 0.8),
+        ('B', 1.0),
+    ],
+    &[
+        ('B', 0.95),
+        ('A', 0.65),
+        ('B', 1.0),
+        ('A', 0.75),
+        ('D', 0.6),
+        ('B', 1.0),
+    ],
+    &[
+        ('A', 0.5),
+        ('B', 0.7),
+        ('C', 0.6),
+        ('D', 0.85),
+        ('B', 1.0),
+        ('A', 0.55),
+    ],
+];
+
+fn form(bars: u32, plan: Plan) -> Vec<Section> {
     let part = |letter, bars, energy| Section {
         letter,
         bars,
@@ -277,20 +151,12 @@ fn form(bars: u32) -> Vec<Section> {
     }
     if bars <= 12 {
         let first = bars / 2;
-        return vec![part('A', first, 0.65), part('B', bars - first, 0.95)];
+        return vec![part('A', first, 0.7), part('B', bars - first, 0.95)];
     }
     let edge = if bars >= 24 { 4 } else { 2 };
     let mut sections = vec![part('I', edge, 0.3)];
-    let plan = [
-        ('A', 0.6),
-        ('B', 0.95),
-        ('A', 0.7),
-        ('B', 1.0),
-        ('C', 0.45),
-        ('B', 1.0),
-    ];
     let mut left = bars - 2 * edge;
-    for (letter, energy) in plan.into_iter().cycle() {
+    for &(letter, energy) in plan.iter().cycle() {
         if left == 0 {
             break;
         }
@@ -303,22 +169,45 @@ fn form(bars: u32) -> Vec<Section> {
 }
 
 /// Rhythms for one bar of four beats, from sparse to busy. Negative is a rest.
-const RHYTHMS: [&[f64]; 14] = [
+const RHYTHMS: [&[f64]; 22] = [
+    &[4.0],
     &[3.0, 1.0],
     &[2.0, 2.0],
     &[-1.0, 1.0, 2.0],
     &[2.0, 1.0, 1.0],
     &[1.5, 0.5, 2.0],
+    &[-2.0, 1.0, 1.0],
     &[1.0, 1.0, 2.0],
     &[1.5, 1.5, 1.0],
+    &[0.5, 1.5, 1.0, 1.0],
     &[1.0, 0.5, 0.5, 1.0, 1.0],
     &[-0.5, 0.5, 1.0, 0.5, 1.5],
     &[1.5, 0.5, 1.0, 0.5, 0.5],
     &[0.5, 0.5, 0.5, 0.5, 2.0],
     &[0.75, 0.75, 0.5, 1.0, 1.0],
+    &[0.5, 1.0, 0.5, 0.5, 1.0, 0.5],
     &[0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 0.5],
+    &[0.75, 0.75, 0.75, 0.75, 0.5, 0.5],
     &[0.5, 0.25, 0.25, 0.5, 0.5, 1.0, 0.5, 0.5],
+    &[0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    &[0.25, 0.25, 0.5, 0.25, 0.25, 0.5, 1.0, 0.5, 0.5],
+    &[0.5, 0.25, 0.25, 0.25, 0.25, 0.5, 0.5, 0.25, 0.25, 0.5, 0.5],
 ];
+
+/// Cuts or stretches a rhythm to fill exactly `beats`.
+fn fit(rhythm: &[f64], beats: f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut at = 0.0;
+    for &length in rhythm.iter().cycle() {
+        let take = length.abs().min(beats - at);
+        out.push(take.copysign(length));
+        at += take;
+        if at >= beats - 1e-9 {
+            break;
+        }
+    }
+    out
+}
 
 fn pick<'a, T>(rng: &mut fastrand::Rng, items: &'a [T]) -> &'a T {
     &items[rng.usize(..items.len())]
@@ -334,7 +223,7 @@ impl Motif {
     fn new(rng: &mut fastrand::Rng, density: f64) -> Self {
         let center = density * (RHYTHMS.len() - 1) as f64;
         let mut rhythm = || {
-            let at = center + (rng.f64() - 0.5) * 6.0;
+            let at = center + (rng.f64() - 0.5) * 9.0;
             RHYTHMS[at.round().clamp(0.0, (RHYTHMS.len() - 1) as f64) as usize]
         };
         let rhythms = [rhythm(), rhythm()];
@@ -359,26 +248,57 @@ fn nearest_tone(degree: i32, chord: i32) -> i32 {
         .unwrap_or(chord)
 }
 
-/// The melody of one section as (midi or rest, beats).
-fn melody(
-    rng: &mut fastrand::Rng,
+/// Moves a degree onto a smaller scale such as a pentatonic one.
+fn on_scale(degree: i32, allowed: &[i32]) -> i32 {
+    [0, -1, 1, -2, 2]
+        .into_iter()
+        .map(|d| degree + d)
+        .find(|d| allowed.contains(&d.rem_euclid(7)))
+        .unwrap_or(degree)
+}
+
+fn scale_of(name: &str, key: Key) -> &'static [i32] {
+    match name {
+        "penta" | "blues" if key.mode.is_minor() => &[0, 2, 3, 4, 6],
+        "penta" | "blues" => &[0, 1, 2, 4, 5],
+        "hira" => &[0, 1, 2, 4, 5],
+        _ => &[0, 1, 2, 3, 4, 5, 6],
+    }
+}
+
+struct Tune<'a> {
     key: Key,
-    chords: &[i32],
-    motif: &Motif,
+    chords: &'a [i32],
+    motif: &'a Motif,
     octave: i32,
     final_tonic: bool,
-) -> Vec<(Option<i32>, f64)> {
-    let mut degree = chords[0] + 2;
+    beats: f64,
+    scale: &'static [i32],
+}
+
+/// The melody of one section as (midi or rest, beats).
+fn melody(rng: &mut fastrand::Rng, tune: &Tune) -> Vec<(Option<i32>, f64)> {
+    let key = tune.key;
+    let mut degree = tune.chords[0] + 2;
     let mut step = 0;
     let mut notes = Vec::new();
-    for (bar, &chord) in chords.iter().enumerate() {
+    for (bar, &chord) in tune.chords.iter().enumerate() {
         // Every fourth bar ends the phrase; the third varies the first.
-        let cadence = bar % 4 == 3 || bar + 1 == chords.len();
+        let cadence = bar % 4 == 3 || bar + 1 == tune.chords.len();
         let rhythm: &[f64] = if cadence {
-            pick(rng, &[&[1.0, 3.0][..], &[2.0, -2.0], &[1.0, 1.0, 2.0]])
+            pick(
+                rng,
+                &[
+                    &[1.0, 3.0][..],
+                    &[2.0, -2.0],
+                    &[1.0, 1.0, 2.0],
+                    &[0.5, 0.5, 3.0],
+                ],
+            )
         } else {
-            motif.rhythms[bar % 2]
+            tune.motif.rhythms[bar % 2]
         };
+        let rhythm = fit(rhythm, tune.beats);
         if bar % 4 == 0 {
             step = 0;
         }
@@ -389,7 +309,7 @@ fn melody(
                 beat -= length;
                 continue;
             }
-            let mut movement = motif.contour[step % motif.contour.len()];
+            let mut movement = tune.motif.contour[step % tune.motif.contour.len()];
             step += 1;
             if bar % 4 == 2 && rng.f64() < 0.3 {
                 movement = -movement;
@@ -407,7 +327,7 @@ fn melody(
             }
             let ending = cadence && n + 1 == rhythm.len();
             if ending {
-                let home = if final_tonic && bar + 1 == chords.len() {
+                let home = if tune.final_tonic && bar + 1 == tune.chords.len() {
                     0
                 } else {
                     chord
@@ -417,13 +337,10 @@ fn melody(
                     .min_by_key(|t| (t - degree).abs())
                     .unwrap_or(home);
             }
-            let note = key.chord(degree, 1, octave)[0];
-            let note = if key.mode == Mode::Minor && chord == 4 && degree.rem_euclid(7) == 6 {
-                note + 1
-            } else {
-                note
-            };
-            notes.push((Some(note), length));
+            let played = on_scale(degree, tune.scale);
+            let note = key.midi(played, tune.octave);
+            let raised = key.mode == Mode::Minor && chord == 4 && played.rem_euclid(7) == 6;
+            notes.push((Some(note + i32::from(raised)), length));
             beat += length;
         }
     }
@@ -476,86 +393,277 @@ fn chord_text(notes: &[i32]) -> String {
         .join("+")
 }
 
-fn comp_bar(line: &mut Line, comp: Comp, notes: &[i32], rng: &mut fastrand::Rng, level: f64) {
-    let all = chord_text(notes);
-    match comp {
-        Comp::Sustain => line.note(&all, 4.0, level),
-        Comp::Stab => {
-            let pattern: &[f64] = pick(
-                rng,
-                &[
-                    &[1.5, 2.5][..],
-                    &[-0.5, 1.0, -0.5, 2.0],
-                    &[1.0, -0.5, 1.5, 1.0],
-                    &[2.0, 2.0],
-                ],
-            );
-            for &length in pattern {
-                if length < 0.0 {
-                    line.rest(-length);
+/// A repeating figure of sixteenths for guitars and basses: `x` chug, `o` open
+/// accent, `n` a neighbouring note, `.` rest.
+fn riff(rng: &mut fastrand::Rng, steps: usize, density: f64) -> Vec<char> {
+    let half: Vec<char> = (0..8)
+        .map(|i| {
+            if i == 0 {
+                'o'
+            } else if rng.f64() < 0.35 + 0.5 * density {
+                if i % 2 == 0 && rng.f64() < 0.15 {
+                    'o'
                 } else {
-                    line.note(&all, length, level);
+                    'x'
                 }
+            } else {
+                '.'
             }
+        })
+        .collect();
+    let mut out: Vec<char> = half.iter().copied().cycle().take(steps).collect();
+    // The second half answers the first.
+    for slot in out.iter_mut().skip(steps / 2 + 2) {
+        if rng.f64() < 0.3 {
+            *slot = *pick(rng, &['x', '.', 'n', 'x']);
         }
-        Comp::Broken => {
-            let order = [0, 1, 2, 1, 3, 1, 2, 1];
-            for (i, step) in order.into_iter().enumerate() {
-                let note = notes.get(step).copied().unwrap_or_else(|| notes[0] + 12);
-                let accent = if i % 4 == 0 { 1.0 } else { 0.75 };
-                line.note(&note_name(note), 0.5, level * accent);
-            }
-        }
-        Comp::Pulse => {
-            for i in 0..8 {
-                let accent = if i % 2 == 0 { 1.0 } else { 0.6 };
-                line.note(&all, 0.5, level * accent);
-            }
+    }
+    out
+}
+
+/// Everything an accompaniment or bass figure needs for one bar.
+struct Bar<'a> {
+    beats: f64,
+    level: f64,
+    riff: &'a [char],
+}
+
+/// Plays `notes` in even steps across the bar, with `shape` choosing each.
+fn steps(
+    line: &mut Line,
+    bar: &Bar,
+    step: f64,
+    mut shape: impl FnMut(usize) -> Option<(String, f64)>,
+) {
+    let count = (bar.beats / step).round() as usize;
+    for i in 0..count {
+        match shape(i) {
+            Some((pitch, accent)) => line.note(&pitch, step, bar.level * accent),
+            None => line.rest(step),
         }
     }
 }
 
-fn bass_bar(line: &mut Line, shape: usize, root: i32, next: i32, level: f64) {
+fn comp_bar(line: &mut Line, comp: &str, notes: &[i32], bar: &Bar, rng: &mut fastrand::Rng) {
+    let all = chord_text(notes);
+    let tone = |i: usize| note_name(notes.get(i).copied().unwrap_or(notes[0] + 12));
+    let beats = bar.beats;
+    let chord = |accent: f64| Some((all.clone(), accent));
+    match comp {
+        "stab" | "charleston" => {
+            let pattern: &[f64] = if comp == "charleston" {
+                &[1.5, 0.5, -2.0]
+            } else {
+                pick(
+                    rng,
+                    &[
+                        &[1.5, 2.5][..],
+                        &[-0.5, 1.0, -0.5, 2.0],
+                        &[1.0, -0.5, 1.5, 1.0],
+                        &[2.0, 2.0],
+                        &[-1.5, 0.5, -1.5, 0.5],
+                    ],
+                )
+            };
+            for length in fit(pattern, beats) {
+                if length < 0.0 {
+                    line.rest(-length);
+                } else {
+                    line.note(&all, length, bar.level);
+                }
+            }
+        }
+        "broken" => steps(line, bar, 0.5, |i| {
+            let accent = if i % 4 == 0 { 1.0 } else { 0.75 };
+            Some((tone([0, 1, 2, 1, 3, 1, 2, 1][i % 8]), accent))
+        }),
+        "alberti" => steps(line, bar, 0.5, |i| Some((tone([0, 2, 1, 2][i % 4]), 0.8))),
+        "arp16" => steps(line, bar, 0.25, |i| {
+            Some((tone([0, 1, 2, 3, 2, 1][i % 6]), 0.7))
+        }),
+        "pulse" => steps(line, bar, 0.5, |i| {
+            chord(if i % 2 == 0 { 1.0 } else { 0.6 })
+        }),
+        "tremolo" => steps(line, bar, 0.25, |i| {
+            chord(if i % 4 == 0 { 0.8 } else { 0.55 })
+        }),
+        "skank" => steps(line, bar, 0.5, |i| (i % 2 == 1).then(|| (all.clone(), 0.9))),
+        "strum" => steps(line, bar, 0.5, |i| {
+            [
+                Some(1.0),
+                None,
+                Some(0.8),
+                Some(0.6),
+                None,
+                Some(0.7),
+                Some(0.85),
+                Some(0.6),
+            ][i % 8]
+                .map(|accent| (all.clone(), accent))
+        }),
+        "waltz" => steps(line, bar, 1.0, |i| {
+            Some(if i == 0 {
+                (tone(0), 1.0)
+            } else {
+                (all.clone(), 0.65)
+            })
+        }),
+        "gate" => steps(line, bar, 0.25, |i| {
+            (i % 4 != 2).then(|| (all.clone(), if i % 4 == 0 { 1.0 } else { 0.65 }))
+        }),
+        "gallop" => steps(line, bar, 0.25, |i| {
+            (i % 4 != 1).then(|| (all.clone(), if i % 4 == 0 { 1.0 } else { 0.6 }))
+        }),
+        "ostinato" => {
+            let figure: [usize; 8] = *pick(
+                rng,
+                &[
+                    [0, 0, 2, 0, 1, 0, 2, 1],
+                    [0, 1, 0, 2, 0, 1, 0, 2],
+                    [0, 2, 1, 2, 0, 3, 1, 2],
+                ],
+            );
+            steps(line, bar, 0.5, |i| {
+                let accent = if i % 4 == 0 { 1.0 } else { 0.7 };
+                Some((tone(figure[i % 8]), accent))
+            });
+        }
+        "montuno" => steps(line, bar, 0.5, |i| {
+            let note = [
+                Some(0),
+                None,
+                Some(1),
+                Some(2),
+                None,
+                Some(3),
+                None,
+                Some(2),
+            ][i % 8];
+            note.map(|n| {
+                (
+                    format!(
+                        "{}+{}",
+                        tone(n),
+                        note_name(notes[0] + 12 + 3 * i32::from(n == 0))
+                    ),
+                    0.85,
+                )
+            })
+        }),
+        "riff" => {
+            let root = notes[0];
+            steps(line, bar, 0.25, |i| match bar.riff[i % bar.riff.len()] {
+                'o' => Some((chord_text(&[root, root + 7, root + 12]), 1.0)),
+                'x' => Some((chord_text(&[root, root + 7]), 0.8)),
+                'n' => Some((chord_text(&[root + 1, root + 8]), 0.85)),
+                _ => None,
+            });
+        }
+        "swell" => {
+            line.note(&all, beats / 2.0, bar.level * 0.55);
+            line.note(&all, beats / 2.0, bar.level * 0.95);
+        }
+        _ => line.note(&all, beats, bar.level),
+    }
+}
+
+fn bass_bar(line: &mut Line, shape: &str, root: i32, next: i32, bar: &Bar) {
+    let beats = bar.beats;
     let name = note_name(root);
     let fifth = note_name(root + 7);
     let octave = note_name(root + 12);
     // A half step below the next root leads into it.
     let approach = note_name(next - 1);
+    let root_note = |accent: f64| Some((name.clone(), accent));
+    let mut phrase = |parts: &[(Option<&str>, f64, f64)]| {
+        let mut at = 0.0;
+        for &(pitch, length, accent) in parts.iter().cycle() {
+            let take = length.min(beats - at);
+            match pitch {
+                Some(p) => line.note(p, take, bar.level * accent),
+                None => line.rest(take),
+            }
+            at += take;
+            if at >= beats - 1e-9 {
+                break;
+            }
+        }
+    };
+    let (n, f, o, a) = (
+        Some(name.as_str()),
+        Some(fifth.as_str()),
+        Some(octave.as_str()),
+        Some(approach.as_str()),
+    );
+    let third = note_name(root + 4);
+    let t = Some(third.as_str());
     match shape {
-        0 => line.note(&name, 4.0, level),
-        1 => {
-            line.note(&name, 2.0, level);
-            line.note(&fifth, 2.0, level * 0.8);
-        }
-        2 => {
-            line.note(&name, 1.5, level);
-            line.rest(0.5);
-            line.note(&name, 1.0, level * 0.7);
-            line.note(&fifth, 1.0, level * 0.8);
-        }
-        3 => {
-            for i in 0..8 {
-                let pitch = if i % 2 == 0 { &name } else { &octave };
-                line.note(pitch, 0.5, level * if i % 2 == 0 { 1.0 } else { 0.7 });
-            }
-        }
-        4 => {
-            line.note(&name, 1.0, level);
-            line.note(&note_name(root + 4), 1.0, level * 0.75);
-            line.note(&fifth, 1.0, level * 0.85);
-            line.note(&approach, 1.0, level * 0.75);
-        }
-        _ => {
-            for i in 0..8 {
-                line.note(&name, 0.5, level * if i % 2 == 0 { 0.9 } else { 0.65 });
-            }
-        }
+        "fifth" => phrase(&[(n, 2.0, 1.0), (f, 2.0, 0.8)]),
+        "synco" => phrase(&[
+            (n, 1.5, 1.0),
+            (None, 0.5, 0.0),
+            (n, 1.0, 0.7),
+            (f, 1.0, 0.8),
+        ]),
+        "walk" => phrase(&[
+            (n, 1.0, 1.0),
+            (t, 1.0, 0.75),
+            (f, 1.0, 0.85),
+            (a, 1.0, 0.75),
+        ]),
+        "funk" => phrase(&[
+            (n, 0.75, 1.0),
+            (None, 0.25, 0.0),
+            (o, 0.25, 0.7),
+            (None, 0.5, 0.0),
+            (n, 0.25, 0.8),
+            (f, 0.5, 0.75),
+            (a, 0.5, 0.7),
+            (n, 0.5, 0.9),
+            (o, 0.5, 0.75),
+        ]),
+        "sub808" => phrase(&[(n, 1.5, 1.0), (None, 0.25, 0.0), (n, 2.25, 0.9)]),
+        "tumbao" => phrase(&[
+            (None, 1.5, 0.0),
+            (f, 1.0, 0.85),
+            (None, 0.5, 0.0),
+            (o, 1.0, 1.0),
+        ]),
+        "waltz" => phrase(&[(n, 1.0, 1.0), (None, 2.0, 0.0)]),
+        "octaves" => steps(line, bar, 0.5, |i| {
+            Some(if i % 2 == 0 {
+                (name.clone(), 1.0)
+            } else {
+                (octave.clone(), 0.7)
+            })
+        }),
+        "eighths" => steps(line, bar, 0.5, |i| {
+            root_note(if i % 2 == 0 { 0.9 } else { 0.65 })
+        }),
+        "sixteenths" => steps(line, bar, 0.25, |i| {
+            root_note(if i % 4 == 0 { 0.95 } else { 0.6 })
+        }),
+        "offbeat" => steps(line, bar, 0.5, |i| {
+            (i % 2 == 1).then(|| (name.clone(), 0.95))
+        }),
+        "gallop" => steps(line, bar, 0.25, |i| {
+            (i % 4 != 1).then(|| (name.clone(), if i % 4 == 0 { 1.0 } else { 0.6 }))
+        }),
+        "riff" => steps(line, bar, 0.25, |i| match bar.riff[i % bar.riff.len()] {
+            'o' => root_note(1.0),
+            'x' => root_note(0.8),
+            'n' => Some((note_name(root + 1), 0.85)),
+            _ => None,
+        }),
+        _ => line.note(&name, beats, bar.level),
     }
 }
 
-fn drum_bar(line: &mut Line, pattern: &str, hz: f64, level: f64) {
-    for (i, step) in pattern.chars().enumerate() {
-        if step == 'x' {
+fn drum_bar(line: &mut Line, pattern: &str, beats: f64, hz: f64, level: f64) {
+    let count = (beats * 4.0).round() as usize;
+    let mut chars = pattern.chars().cycle();
+    for i in 0..count {
+        if chars.next() == Some('x') {
             let accent = if i % 4 == 0 { 1.0 } else { 0.72 };
             line.note(&format!("{hz}hz"), 0.25, level * accent);
         } else {
@@ -564,14 +672,7 @@ fn drum_bar(line: &mut Line, pattern: &str, hz: f64, level: f64) {
     }
 }
 
-struct Chosen {
-    lead: Instrument,
-    chords: Instrument,
-    bass: Instrument,
-    arp: Instrument,
-}
-
-fn shaded(name: &str, mood: Character) -> Instrument {
+fn shaded(name: &str, mood: &Character) -> Instrument {
     let mut instrument = instruments::get(name);
     instrument.bright = (instrument.bright * mood.brightness).clamp(0.0, 1.0);
     if let Some(f) = &mut instrument.filter {
@@ -580,73 +681,129 @@ fn shaded(name: &str, mood: Character) -> Instrument {
     instrument
 }
 
+fn groove(name: &str) -> [&'static str; 4] {
+    GROOVES
+        .iter()
+        .find(|g| g.0 == name)
+        .map_or([""; 4], |g| g.1)
+}
+
+fn kit_of(name: &str) -> [Piece; 4] {
+    KITS.iter().find(|k| k.0 == name).map_or(KITS[0].1, |k| k.1)
+}
+
+/// The harmony, motif and figures shared by sections with the same letter.
+struct Idea {
+    chords: Vec<i32>,
+    motif: Motif,
+    melody_seed: u64,
+    bass: String,
+    comp: String,
+    riff: Vec<char>,
+}
+
 pub fn compose(options: &Options, seed: &str) -> Score {
     let style = options.style;
     let mut rng = fastrand::Rng::with_seed(seed_from(seed) ^ seed_from(style.name()));
-    let p = palette(style);
+    let p = Palette::new(style);
+    // The rhythm section can come from another style.
+    let under = Palette::new(options.blend.unwrap_or(style));
     let mood = options.mood.character();
+    let intensity = options.intensity.clamp(0.0, 1.0);
+    let push = intensity - 0.5;
     let modes = if mood.modes.is_empty() {
-        p.modes
+        Mode::list(p.text("modes"))
     } else {
-        mood.modes
+        mood.modes.clone()
     };
     let key = options.key.unwrap_or_else(|| Key {
         tonic: rng.i32(0..12),
-        mode: *pick(&mut rng, modes),
+        mode: *pick(&mut rng, &modes),
     });
-    let bpm = options
-        .bpm
-        .unwrap_or_else(|| ((p.bpm.0 + rng.f64() * (p.bpm.1 - p.bpm.0)) * mood.tempo).round());
-    let density = mood.density;
+    let (mut slow, mut fast) = p.pair("t");
+    if options.blend.is_some() {
+        let (a, b) = under.pair("t");
+        (slow, fast) = ((slow + a) / 2.0, (fast + b) / 2.0);
+    }
+    let bpm = options.bpm.unwrap_or_else(|| {
+        ((slow + rng.f64() * (fast - slow)) * mood.tempo * (1.0 + 0.14 * push))
+            .clamp(36.0, 260.0)
+            .round()
+    });
+    let density = (mood.density + 0.5 * push).clamp(0.05, 1.0);
 
-    let mut choose = |wanted: &Option<String>, list: &[&str]| {
-        let random = *pick(&mut rng, list);
-        let name = wanted.as_deref().filter(|n| instruments::find(n).is_some());
-        shaded(name.unwrap_or(random), mood)
-    };
-    let chosen = Chosen {
-        lead: choose(&options.lead, p.leads),
-        chords: choose(&options.chords, p.chords),
-        bass: choose(&options.bass, p.basses),
-        arp: choose(&None, p.arps),
-    };
-    let comp = *pick(&mut rng, p.comps);
-    // Dense moods pick the busier bass lines.
-    let basses: &[usize] = match style {
-        Style::Ambient => &[0],
-        Style::Jazz => &[4],
-        Style::Synthwave | Style::Chiptune => &[3, 5, 2],
-        Style::Cinematic | Style::Classical => &[0, 1],
-        _ if density > 0.65 => &[2, 3, 5],
-        _ => &[0, 1, 2],
-    };
-    let beat = if p.beats.is_empty() || !options.drums {
-        None
+    let grooves = under.list("beat");
+    let beat = groove(if grooves.is_empty() {
+        "none"
     } else {
-        Some(*pick(&mut rng, p.beats))
+        pick(&mut rng, &grooves)
+    });
+    let beats = if beat[0].is_empty() {
+        4.0
+    } else {
+        beat[0].len() as f64 / 4.0
     };
+    let kit = kit_of(under.text("kit"));
+
+    let mut choose = |wanted: &Option<String>, list: Vec<&str>| {
+        let random = if list.is_empty() {
+            "piano"
+        } else {
+            pick(&mut rng, &list)
+        };
+        let name = wanted.as_deref().filter(|n| instruments::find(n).is_some());
+        shaded(name.unwrap_or(random), &mood)
+    };
+    let mut lead_voice = choose(&options.lead, p.list("lead"));
+    let chord_voice = choose(&options.chords, p.list("chords"));
+    let bass_voice = choose(&options.bass, under.list("bass"));
+    let arp_voice = choose(&None, p.list("arp"));
+    let counter_voice = choose(&None, p.list("chords"));
+    // A hard-driving mood pushes the melody harder too.
+    if mood.drive > 1.5 {
+        lead_voice.drive = (lead_voice.drive * mood.drive.sqrt()).min(20.0);
+    }
+
+    let comps = p.list("comp");
+    let lines = under.list("line");
+    let power = p.number("power", 0.0) > 0.0;
+    let follow = under.number("follow", 0.0) > 0.0;
+    let scale = scale_of(p.text("scale"), key);
+    let size = p.number("size", 3.0) as usize;
+    let progressions: Vec<Vec<i32>> = p
+        .text("prog")
+        .split('|')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.split('.').filter_map(|d| d.parse().ok()).collect())
+        .collect();
 
     let mut lead = Line::default();
     let mut harmony = Line::default();
     let mut bass = Line::default();
     let mut arp = Line::default();
-    let mut kit: [Line; 4] = Default::default();
+    let mut counter = Line::default();
+    let mut drums: [Line; 4] = Default::default();
+    let mut crash = Line::default();
+    let mut toms = Line::default();
 
-    // Each letter gets its own harmony, motif, melody and bass line.
-    let mut ideas: HashMap<char, (Vec<i32>, Motif, u64, usize)> = HashMap::new();
-    let sections = form(options.bars);
-    let mut voicing = key.chord(0, p.size, 3);
-    let use_arp = style == Style::Ambient || rng.f64() < 0.7;
+    let mut ideas: HashMap<char, Idea> = HashMap::new();
+    let plan = *pick(&mut rng, FORMS);
+    let sections = form(options.bars, plan);
+    let mut voicing = key.chord(0, size, 3);
+    let drifting = beat[0].is_empty();
+    let use_arp = drifting || rng.f64() < 0.7;
+    let use_counter = rng.f64() < 0.3 + 0.5 * intensity;
     let total = sections.len();
     for (number, section) in sections.iter().enumerate() {
         let letter = match section.letter {
-            'I' | 'O' => 'A',
+            'I' | 'O' => plan[0].0,
             other => other,
         };
         let idea = ideas.entry(letter).or_insert_with(|| {
             let start = match letter {
                 'A' => 0,
                 'B' => *pick(&mut rng, &[3, 5, 0]),
+                'D' => *pick(&mut rng, &[3, 1, 5]),
                 _ => *pick(&mut rng, &[5, 3, 1]),
             };
             let start = if key.chord(start, 3, 3)[2] - key.chord(start, 3, 3)[0] == 6 {
@@ -654,14 +811,32 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             } else {
                 start
             };
-            let chords = progression(&mut rng, key, 4, start);
+            let chords = if !progressions.is_empty() && rng.f64() < 0.75 {
+                pick(&mut rng, &progressions).clone()
+            } else {
+                progression(&mut rng, key, 4, start)
+            };
             let lift = if letter == 'B' { 0.15 } else { 0.0 };
             let motif = Motif::new(&mut rng, (density + lift).min(1.0));
-            (chords, motif, rng.u64(..), *pick(&mut rng, basses))
+            let calm = density < 0.3;
+            let pick_one = |rng: &mut fastrand::Rng, list: &[&str], fallback: &str| {
+                if list.is_empty() || calm && rng.f64() < 0.7 {
+                    fallback.to_owned()
+                } else {
+                    (*pick(rng, list)).to_owned()
+                }
+            };
+            Idea {
+                chords,
+                motif,
+                melody_seed: rng.u64(..),
+                bass: pick_one(&mut rng, &lines, "long"),
+                comp: pick_one(&mut rng, &comps, "sustain"),
+                riff: riff(&mut rng, (beats * 4.0) as usize, density),
+            }
         });
-        let (loop_chords, motif, melody_seed, bass_shape) = idea;
         let mut chords: Vec<i32> = (0..section.bars as usize)
-            .map(|b| loop_chords[b % loop_chords.len()])
+            .map(|b| idea.chords[b % idea.chords.len()])
             .collect();
         let last_section = number + 1 == total;
         if last_section {
@@ -670,17 +845,28 @@ pub fn compose(options: &Options, seed: &str) -> Score {
                 *end = 0;
             }
         }
-        let energy = section.energy;
+        let energy = (section.energy + 0.5 * push).clamp(0.1, 1.0);
         let level = (0.55 + 0.45 * energy) * mood.velocity;
-        let beats = f64::from(section.bars) * 4.0;
+        let length = f64::from(section.bars) * beats;
 
         let quiet_edge = section.letter == 'I' && total > 2;
-        if quiet_edge {
-            lead.rest(beats);
+        // A build section holds the melody back.
+        let building = section.letter == 'D';
+        if quiet_edge || building && rng.f64() < 0.5 {
+            lead.rest(length);
         } else {
-            let octave = 4 + mood.register + i32::from(letter == 'B' && style != Style::Jazz);
-            let mut line_rng = fastrand::Rng::with_seed(*melody_seed);
-            for (note, length) in melody(&mut line_rng, key, &chords, motif, octave, last_section) {
+            let octave = 4 + mood.register + i32::from(letter == 'B' && style.group() != "jazz");
+            let tune = Tune {
+                key,
+                chords: &chords,
+                motif: &idea.motif,
+                octave: octave.clamp(3, 6),
+                final_tonic: last_section,
+                beats,
+                scale,
+            };
+            let mut line_rng = fastrand::Rng::with_seed(idea.melody_seed);
+            for (note, length) in melody(&mut line_rng, &tune) {
                 match note {
                     Some(n) => lead.note(&note_name(n), length, level * 0.95),
                     None => lead.rest(length),
@@ -688,51 +874,58 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             }
         }
 
-        for (bar, &chord) in chords.iter().enumerate() {
-            let size = if p.size == 3 && chord == 4 && density > 0.4 {
+        for (index, &chord) in chords.iter().enumerate() {
+            let size = if size == 3 && chord == 4 && density > 0.4 && !power {
                 4
             } else {
-                p.size
+                size
             };
             voicing = voice_lead(&key.chord(chord, size, 3), &voicing, 57);
-            let final_bar = last_section && bar + 1 == chords.len();
-            let comping = if final_bar || energy < 0.5 {
-                Comp::Sustain
-            } else {
-                comp
+            let final_bar = last_section && index + 1 == chords.len();
+            let resting = final_bar || energy < 0.5;
+            let bar = Bar {
+                beats,
+                level: level * 0.85,
+                riff: &idea.riff,
             };
-            comp_bar(&mut harmony, comping, &voicing, &mut rng, level * 0.85);
-
-            let mut root = key.midi(chord, 2);
-            if root > 45 {
-                root -= 12;
+            let comping = if resting { "sustain" } else { &idea.comp };
+            // Distorted guitars play power chords low in their range.
+            if power {
+                let mut low = key.midi(chord, 2);
+                if low > 47 {
+                    low -= 12;
+                }
+                let low = if low < 36 { low + 12 } else { low };
+                let fifths = [low, low + 7, low + 12];
+                comp_bar(&mut harmony, comping, &fifths, &bar, &mut rng);
+            } else {
+                comp_bar(&mut harmony, comping, &voicing, &bar, &mut rng);
             }
-            let next = chords.get(bar + 1).map_or(root, |&c| {
+
+            let low = |c: i32| {
                 let n = key.midi(c, 2);
                 if n > 45 {
                     n - 12
                 } else {
                     n
                 }
-            });
+            };
+            let root = low(chord);
+            let next = chords.get(index + 1).map_or(root, |&c| low(c));
             if quiet_edge {
-                bass.rest(4.0);
+                bass.rest(beats);
             } else {
-                let shape = if final_bar || energy < 0.5 {
-                    0
-                } else {
-                    *bass_shape
-                };
-                bass_bar(&mut bass, shape, root, next, level);
+                let shape = if resting { "long" } else { &idea.bass };
+                bass_bar(&mut bass, shape, root, next, &Bar { level, ..bar });
             }
 
-            if use_arp && energy >= 0.9 || style == Style::Ambient && energy >= 0.5 {
+            if use_arp && energy >= 0.9 || drifting && energy >= 0.5 && use_arp {
                 let tones = key.chord(chord, 3, 5);
-                let step = if style == Style::Ambient { 1.0 } else { 0.5 };
+                let step = if drifting { 1.0 } else { 0.5 };
                 let order: &[usize] =
                     pick(&mut rng, &[&[0, 1, 2, 1][..], &[2, 1, 0, 1], &[0, 2, 1, 2]]);
-                for i in 0..(4.0 / step) as usize {
-                    if style == Style::Ambient && rng.f64() < 0.5 {
+                for i in 0..(beats / step).round() as usize {
+                    if drifting && rng.f64() < 0.5 {
                         arp.rest(step);
                     } else {
                         let note = tones[order[i % order.len()]];
@@ -740,56 +933,113 @@ pub fn compose(options: &Options, seed: &str) -> Score {
                     }
                 }
             } else {
-                arp.rest(4.0);
+                arp.rest(beats);
             }
 
-            match beat {
-                Some(pattern) if energy >= 0.5 => {
-                    let fill = bar + 1 == chords.len() && !last_section;
-                    let snare = if fill { "....x.......x.xx" } else { pattern[1] };
-                    let hats = if energy < 0.65 && density < 0.6 {
-                        "x...x...x...x..."
-                    } else {
-                        pattern[2]
-                    };
-                    drum_bar(&mut kit[0], pattern[0], 52.0, level);
-                    drum_bar(&mut kit[1], snare, 190.0, level);
-                    drum_bar(&mut kit[2], hats, 205.3, level * 0.8);
-                    if bar == 0 && energy >= 0.9 {
-                        kit[3].note("205.3hz", 4.0, 0.7);
-                    } else {
-                        kit[3].rest(4.0);
-                    }
-                }
-                _ => kit.iter_mut().for_each(|line| line.rest(4.0)),
+            // A slow line of chord tones answering the melody.
+            if use_counter && energy >= 0.85 && !power {
+                let tone = key.chord(chord, 3, 4)[rng.usize(1..3)];
+                counter.note(&note_name(tone), beats, level * 0.6);
+            } else {
+                counter.rest(beats);
+            }
+
+            let playing = options.drums && !drifting && (energy >= 0.5 || building);
+            if !playing {
+                drums.iter_mut().for_each(|line| line.rest(beats));
+                crash.rest(beats);
+                toms.rest(beats);
+                continue;
+            }
+            let fill = index + 1 == chords.len() && !last_section && beats >= 4.0;
+            let mut patterns = beat.map(str::to_owned);
+            if follow && idea.bass == "riff" && !resting {
+                patterns[0] = idea
+                    .riff
+                    .iter()
+                    .map(|&c| if c == '.' { '.' } else { 'x' })
+                    .collect();
+            }
+            if building {
+                // Snare hits double as the build goes on.
+                let every = [4, 4, 2, 2, 2, 1, 1, 1][(index * 8 / chords.len()).min(7)];
+                patterns[1] = (0..16)
+                    .map(|i| if i % every == 0 { 'x' } else { '.' })
+                    .collect();
+            }
+            // Hats drop or gain a hit here and there so bars are not copies.
+            patterns[2] = patterns[2]
+                .chars()
+                .map(|c| match rng.f64() {
+                    r if r < 0.05 * density => 'x',
+                    r if r < 0.09 => '.',
+                    _ => c,
+                })
+                .collect();
+            if energy < 0.65 && density < 0.6 && patterns[2].len() == 16 {
+                patterns[2] = "x...x...x...x...".to_owned();
+            }
+            let mut tom_pattern = String::new();
+            if fill {
+                let (snare, tom) = *pick(
+                    &mut rng,
+                    &[
+                        ("....x.......x.xx", ""),
+                        ("....x...x.x.xxxx", ""),
+                        ("....x.......", "............xxxx"),
+                        ("....x...", "........x.x.xxxx"),
+                        ("....x.......x...", "..........x...xx"),
+                    ],
+                );
+                patterns[1] = format!("{snare:.<16}");
+                tom_pattern = tom.to_owned();
+            }
+            for ((line, pattern), piece) in drums.iter_mut().zip(&patterns).zip(kit) {
+                drum_bar(line, pattern, beats, piece.1, level);
+            }
+            drum_bar(&mut toms, &tom_pattern, beats, 110.0, level);
+            if index == 0 && energy >= 0.85 {
+                crash.note("205.3hz", beats, 0.75);
+            } else {
+                crash.rest(beats);
             }
         }
     }
 
-    let [kick, snare, hat, cymbal] = kit;
-    let punch = if style == Style::Lofi { 0.35 } else { 0.55 };
+    let punch = (p.number("punch", 0.55) + 0.2 * push).clamp(0.25, 0.75);
+    let punch = if style.group() == "chill" || style == Style::Lofi {
+        punch * 0.65
+    } else {
+        punch
+    };
+    let [kick, snare, hat, perc] = drums;
+    let drum = |piece: Piece| instruments::drum(piece.0, piece.2, piece.3);
     let tracks = [
-        lead.track(chosen.lead, 0.62, 0.1),
-        harmony.track(chosen.chords, 0.34, -0.22),
-        bass.track(chosen.bass, 0.6, 0.0),
-        arp.track(chosen.arp, 0.22, 0.45),
-        kick.track(instruments::drum(Drum::Kick, 0.42, 0.4), punch + 0.3, 0.0),
-        snare.track(instruments::drum(p.snare, 0.2, punch), punch * 0.7, 0.05),
-        hat.track(instruments::drum(Drum::Hat, 0.06, 0.4), punch * 0.3, -0.3),
-        cymbal.track(instruments::drum(Drum::Cymbal, 1.8, 0.4), 0.2, 0.3),
+        lead.track(lead_voice, 0.6, 0.1),
+        harmony.track(chord_voice, if power { 0.45 } else { 0.34 }, -0.22),
+        bass.track(bass_voice, 0.6, 0.0),
+        arp.track(arp_voice, 0.22, 0.45),
+        counter.track(counter_voice, 0.2, -0.45),
+        kick.track(drum(kit[0]), punch + 0.3, 0.0),
+        snare.track(drum(kit[1]), punch * 0.7, 0.05),
+        hat.track(drum(kit[2]), punch * 0.3, -0.3),
+        perc.track(drum(kit[3]), punch * 0.35, 0.35),
+        toms.track(instruments::drum(Drum::Tom, 0.35, 0.5), punch * 0.7, -0.15),
+        crash.track(instruments::drum(Drum::Cymbal, 1.8, 0.4), 0.2, 0.3),
     ];
-    let (room, wet) = p.reverb;
+    let (room, wet) = p.pair("rev");
+    let echo = p.number("echo", 0.0);
     Score {
         name: format!("{}-{}", style.name(), options.mood.name()),
         bpm,
-        swing: p.swing,
-        humanize: if style == Style::Chiptune { 0.0 } else { 0.6 },
-        loudness: Some(p.loudness),
+        swing: under.number("swing", 0.0),
+        humanize: p.number("hum", 0.6),
+        loudness: Some(p.number("loud", -16.0)),
         tracks: tracks.into_iter().flatten().collect(),
-        echo: (p.echo > 0.0).then_some(Echo {
+        echo: (echo > 0.0).then_some(Echo {
             beats: 0.75,
             feedback: 0.35,
-            mix: p.echo,
+            mix: echo,
         }),
         reverb: Some(Reverb {
             room: (room + mood.space * 0.5).min(1.0),

@@ -3,6 +3,7 @@
 
 mod view;
 
+use crate::Quality;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use crate::{ambience, instruments, sfx, wav};
 
 const HISTORY: usize = 16;
 const AUTO: &str = "auto";
+const NONE: &str = "none";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -47,6 +49,14 @@ impl Mode {
             Self::Ambience => Color32::from_rgb(70, 205, 175),
         }
     }
+}
+
+/// What is typed and picked to narrow one of the long lists.
+#[derive(Default)]
+struct Filter {
+    search: String,
+    /// Empty shows every family.
+    group: &'static str,
 }
 
 /// A rendered sound and everything needed to draw it.
@@ -76,6 +86,7 @@ fn make(score: Score, seed: Option<String>) -> Job {
 pub struct Studio {
     mode: Mode,
     mood: Mood,
+    quality: Quality,
     sfx: sfx::Kind,
     style: Style,
     scene: ambience::Kind,
@@ -85,7 +96,14 @@ pub struct Studio {
     lead: String,
     chords: String,
     bass: String,
+    /// Modifier put in front of the melody instrument.
+    lead_effect: String,
     drums: bool,
+    intensity: f64,
+    blend: Option<Style>,
+    layers: Vec<ambience::Kind>,
+    /// Search state of the sound, style, scene and feeling lists.
+    filters: [Filter; 4],
     seconds: f64,
     seamless: bool,
     seed: String,
@@ -111,6 +129,7 @@ impl Studio {
         Self {
             mode: Mode::Sfx,
             mood: Mood::Neutral,
+            quality: Quality::default(),
             sfx: sfx::Kind::default(),
             style: Style::default(),
             scene: ambience::Kind::default(),
@@ -120,7 +139,12 @@ impl Studio {
             lead: AUTO.to_owned(),
             chords: AUTO.to_owned(),
             bass: AUTO.to_owned(),
+            lead_effect: NONE.to_owned(),
             drums: true,
+            intensity: 0.5,
+            blend: None,
+            layers: Vec::new(),
+            filters: Default::default(),
             seconds: 20.0,
             seamless: true,
             seed: random_seed(),
@@ -163,16 +187,25 @@ impl Studio {
                 bars: self.bars,
                 key: self.key.parse::<Key>().ok(),
                 bpm: self.bpm,
-                lead: named(&self.lead),
+                lead: named(&self.lead).map(|lead| {
+                    if self.lead_effect == NONE {
+                        lead
+                    } else {
+                        format!("{}.{lead}", self.lead_effect)
+                    }
+                }),
                 chords: named(&self.chords),
                 bass: named(&self.bass),
                 drums: self.drums,
+                intensity: self.intensity,
+                blend: self.blend,
             }),
             Mode::Ambience => Request::Ambience {
                 kind: self.scene,
                 mood: self.mood,
                 seconds: self.seconds,
                 looped: self.seamless,
+                with: self.layers.clone(),
             },
         }
     }
@@ -186,8 +219,12 @@ impl Studio {
             self.seed = random_seed();
         }
         let request = self.request();
-        let seed = self.seed.clone();
-        self.spawn(ctx, move || make(request.score(&seed), Some(seed.clone())));
+        let (seed, quality) = (self.seed.clone(), self.quality);
+        self.spawn(ctx, move || {
+            let mut score = request.score(&seed);
+            score.quality = quality;
+            make(score, Some(seed))
+        });
     }
 
     fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Job + Send + 'static) {
@@ -296,9 +333,15 @@ impl Studio {
                 (self.mode, self.style, self.mood) = (Mode::Music, o.style, o.mood);
                 self.lead = o.lead.unwrap_or_else(|| AUTO.to_owned());
                 self.chords = o.chords.unwrap_or_else(|| AUTO.to_owned());
+                self.bass = o.bass.unwrap_or_else(|| AUTO.to_owned());
+                self.lead_effect = NONE.to_owned();
+                (self.intensity, self.blend) = (o.intensity, o.blend);
             }
-            Request::Ambience { kind, mood, .. } => {
+            Request::Ambience {
+                kind, mood, with, ..
+            } => {
                 (self.mode, self.scene, self.mood) = (Mode::Ambience, kind, mood);
+                self.layers = with;
             }
         }
         self.generate(ctx);
@@ -330,46 +373,83 @@ impl Studio {
         });
     }
 
+    /// Picks a random sound, style or scene and feeling, then generates.
+    fn surprise(&mut self, ctx: &egui::Context) {
+        fn any<T: Copy>(all: &[T]) -> T {
+            all[fastrand::usize(..all.len())]
+        }
+        match self.mode {
+            Mode::Sfx => self.sfx = any(sfx::Kind::value_variants()),
+            Mode::Music => {
+                self.style = any(Style::value_variants());
+                (self.lead, self.chords) = (AUTO.to_owned(), AUTO.to_owned());
+                (self.bass, self.lead_effect) = (AUTO.to_owned(), NONE.to_owned());
+                self.blend = None;
+            }
+            Mode::Ambience => {
+                self.scene = any(ambience::Kind::value_variants());
+                self.layers.clear();
+            }
+        }
+        self.mood = any(Mood::value_variants());
+        self.filters = Default::default();
+        self.generate(ctx);
+    }
+
     fn settings(&mut self, ui: &mut egui::Ui) {
         let accent = self.mode.accent();
+        heading(ui, "Quality");
+        ui.horizontal_wrapped(|ui| {
+            for quality in Quality::ALL {
+                let on = self.quality == quality;
+                if chip(ui, quality.name(), on, accent, 13.0).clicked() {
+                    self.quality = quality;
+                }
+            }
+        });
+        let [sounds, styles, scenes, moods] = &mut self.filters;
         match self.mode {
             Mode::Sfx => {
                 heading(ui, "Effect");
-                grid(
+                picker(
                     ui,
                     sfx::Kind::value_variants(),
                     &mut self.sfx,
-                    |k| k.name(),
+                    |k| (k.name(), k.group(), k.words()),
+                    sounds,
                     accent,
                 );
             }
             Mode::Music => {
                 heading(ui, "Style");
-                grid(
+                picker(
                     ui,
                     Style::value_variants(),
                     &mut self.style,
-                    |s| s.name(),
+                    |s| (s.name(), s.group(), s.words()),
+                    styles,
                     accent,
                 );
             }
             Mode::Ambience => {
                 heading(ui, "Scene");
-                grid(
+                picker(
                     ui,
                     ambience::Kind::value_variants(),
                     &mut self.scene,
-                    |k| k.name(),
+                    |k| (k.name(), k.group(), k.words()),
+                    scenes,
                     accent,
                 );
             }
         }
         heading(ui, "Feeling");
-        grid(
+        picker(
             ui,
             Mood::value_variants(),
             &mut self.mood,
-            |m| m.name(),
+            |m| (m.name(), m.group(), m.words()),
+            moods,
             accent,
         );
 
@@ -385,6 +465,7 @@ impl Studio {
                     ui.add_enabled(fixed, egui::Slider::new(&mut bpm, 50.0..=180.0).text("bpm"));
                     self.bpm = fixed.then_some(bpm.round());
                 });
+                ui.add(egui::Slider::new(&mut self.intensity, 0.0..=1.0).text("intensity"));
                 let keys = [
                     "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
                 ];
@@ -393,19 +474,27 @@ impl Studio {
                     .flat_map(|k| [(*k).to_owned(), format!("{k}m")])
                     .collect();
                 choice(ui, "key", &mut self.key, all.iter().map(String::as_str));
-                choice(ui, "lead", &mut self.lead, instruments::NAMES.into_iter());
-                choice(
-                    ui,
-                    "chords",
-                    &mut self.chords,
-                    instruments::NAMES.into_iter(),
-                );
-                choice(
-                    ui,
-                    "bass",
-                    &mut self.bass,
-                    instruments::all_names().filter(|n| n.contains("bass")),
-                );
+                instrument_choice(ui, "lead", &mut self.lead, |_| true);
+                let modifiers = instruments::MODIFIERS.iter().map(|m| m.0);
+                egui::ComboBox::from_label("lead effect")
+                    .selected_text(self.lead_effect.clone())
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        for name in std::iter::once(NONE).chain(modifiers) {
+                            ui.selectable_value(&mut self.lead_effect, name.to_owned(), name);
+                        }
+                    });
+                instrument_choice(ui, "chords", &mut self.chords, |_| true);
+                instrument_choice(ui, "bass", &mut self.bass, |family| family == "bass");
+                egui::ComboBox::from_label("blend rhythm")
+                    .selected_text(self.blend.map_or(NONE, Style::name))
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.blend, None, NONE);
+                        for &style in Style::value_variants() {
+                            ui.selectable_value(&mut self.blend, Some(style), style.name());
+                        }
+                    });
                 ui.checkbox(&mut self.drums, "drums");
             }
             Mode::Ambience => {
@@ -416,6 +505,30 @@ impl Studio {
                         .text("seconds"),
                 );
                 ui.checkbox(&mut self.seamless, "seamless loop");
+                heading(ui, "Layers");
+                let mut removed = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (i, layer) in self.layers.iter().enumerate() {
+                        if chip(ui, &format!("{}  x", layer.name()), true, accent, 13.0).clicked() {
+                            removed = Some(i);
+                        }
+                    }
+                });
+                if let Some(i) = removed {
+                    self.layers.remove(i);
+                }
+                if self.layers.len() < 3 {
+                    egui::ComboBox::from_label("add layer")
+                        .selected_text(NONE)
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            for &kind in ambience::Kind::value_variants() {
+                                if ui.selectable_label(false, kind.name()).clicked() {
+                                    self.layers.push(kind);
+                                }
+                            }
+                        });
+                }
             }
         }
 
@@ -450,6 +563,11 @@ impl Studio {
         if ui.add_enabled(!self.is_busy(), button).clicked() {
             let ctx = ui.ctx().clone();
             self.generate(&ctx);
+        }
+        let surprise = ui.add_enabled(!self.is_busy(), egui::Button::new("Surprise me"));
+        if surprise.clicked() {
+            let ctx = ui.ctx().clone();
+            self.surprise(&ctx);
         }
     }
 
@@ -683,21 +801,85 @@ fn chip(ui: &mut egui::Ui, text: &str, on: bool, accent: Color32, size: f32) -> 
     ui.add(button.corner_radius(14).selected(on))
 }
 
-/// A wrapped row of chips that selects one value.
-fn grid<T: Copy + PartialEq>(
+/// A searchable list of chips, grouped by family, that selects one value.
+fn picker<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     values: &[T],
     selected: &mut T,
-    name: impl Fn(T) -> &'static str,
+    entry: impl Fn(T) -> (&'static str, &'static str, &'static str),
+    filter: &mut Filter,
     accent: Color32,
 ) {
+    let (current, ..) = entry(*selected);
+    ui.horizontal(|ui| {
+        chip(ui, current, true, accent, 13.0);
+        let hint = format!("search {}", values.len());
+        ui.add(
+            egui::TextEdit::singleline(&mut filter.search)
+                .hint_text(hint)
+                .desired_width(150.0),
+        );
+    });
+    let mut groups: Vec<&'static str> = Vec::new();
+    for &value in values {
+        let group = entry(value).1;
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
     ui.horizontal_wrapped(|ui| {
-        for &value in values {
-            if chip(ui, name(value), *selected == value, accent, 13.0).clicked() {
-                *selected = value;
+        for group in std::iter::once("").chain(groups) {
+            let label = if group.is_empty() { "all" } else { group };
+            let text = RichText::new(label).small();
+            if ui.selectable_label(filter.group == group, text).clicked() {
+                filter.group = group;
             }
         }
     });
+    let search = filter.search.to_lowercase();
+    egui::ScrollArea::vertical()
+        .id_salt(("picker", values.len()))
+        .max_height(150.0)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for &value in values {
+                    let (name, group, words) = entry(value);
+                    // A search looks through every family.
+                    let shown = if search.is_empty() {
+                        filter.group.is_empty() || filter.group == group
+                    } else {
+                        name.contains(&search) || group.contains(&search) || words.contains(&search)
+                    };
+                    let on = *selected == value;
+                    // The current pick is already shown above the list.
+                    if shown && !on && chip(ui, name, false, accent, 13.0).clicked() {
+                        *selected = value;
+                    }
+                }
+            });
+        });
+}
+
+/// A menu of the instruments, under their family names.
+fn instrument_choice(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: &mut String,
+    wanted: impl Fn(&str) -> bool,
+) {
+    egui::ComboBox::from_label(label)
+        .selected_text(selected.clone())
+        .width(170.0)
+        .height(320.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, AUTO.to_owned(), AUTO);
+            for family in instruments::families().filter(|f| wanted(f)) {
+                ui.label(RichText::new(family.to_uppercase()).small().strong().weak());
+                for name in instruments::family(family) {
+                    ui.selectable_value(selected, name.to_owned(), name);
+                }
+            }
+        });
 }
 
 fn choice<'a>(
