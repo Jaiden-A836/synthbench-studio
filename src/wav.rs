@@ -35,9 +35,13 @@ pub fn write(file: File, audio: &Audio) -> Result<()> {
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::new(BufWriter::new(file), spec)?;
+    // Triangular dither hides the steps of quiet tails.
+    let mut rng = fastrand::Rng::with_seed(16);
     for (&l, &r) in audio.left.iter().zip(&audio.right) {
         for s in [l, r] {
-            writer.write_sample((s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16)?;
+            let dither = if s == 0.0 { 0.0 } else { rng.f32() - rng.f32() };
+            let value = (s.clamp(-1.0, 1.0) * f32::from(i16::MAX - 1) + dither).round();
+            writer.write_sample(value as i16)?;
         }
     }
     Ok(writer.finalize()?)

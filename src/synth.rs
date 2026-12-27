@@ -4,32 +4,48 @@ use std::f64::consts::{FRAC_PI_4, TAU};
 
 use anyhow::Result;
 
+use crate::dsp::{saw, square, triangle, Noise, Partial, Svf, SR};
 use crate::fx;
-use crate::score::{Filter, FilterKind, Instrument, Note, Score, Wave};
+use crate::score::{Drum, FilterKind, Instrument, Material, Note, Score, Wave};
 
 pub const RATE: u32 = 44_100;
-const SR: f64 = RATE as f64;
 
 /// Stereo samples at [`RATE`], in -1 to 1.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Audio {
     pub left: Vec<f32>,
     pub right: Vec<f32>,
 }
 
 impl Audio {
+    pub fn silence(samples: usize) -> Self {
+        Self {
+            left: vec![0.0; samples],
+            right: vec![0.0; samples],
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.left.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+
     pub fn seconds(&self) -> f64 {
-        self.left.len() as f64 / SR
+        self.len() as f64 / SR
     }
 }
 
-/// Gain at time `t` of a note held for `gate` seconds.
+/// Envelope of a note held for `gate` seconds; the release falls away quickly first.
 fn envelope(i: &Instrument, t: f64, gate: f64) -> f64 {
     let held = |t: f64| {
         if t < i.attack {
             t / i.attack
         } else if t < i.attack + i.decay {
-            1.0 - (1.0 - i.sustain) * (t - i.attack) / i.decay
+            let left = 1.0 - (t - i.attack) / i.decay;
+            i.sustain + (1.0 - i.sustain) * left * left
         } else {
             i.sustain
         }
@@ -37,185 +53,537 @@ fn envelope(i: &Instrument, t: f64, gate: f64) -> f64 {
     if t < gate {
         held(t)
     } else if i.release > 0.0 {
-        held(gate) * (1.0 - (t - gate) / i.release).max(0.0)
+        let left = (1.0 - (t - gate) / i.release).max(0.0);
+        held(gate) * left * left
     } else {
         0.0
     }
 }
 
-/// Smooths the jump of a square or saw wave to reduce aliasing (PolyBLEP).
-fn blep(phase: f64, step: f64) -> f64 {
-    if phase < step {
-        let x = phase / step;
-        x + x - x * x - 1.0
-    } else if phase > 1.0 - step {
-        let x = (phase - 1.0) / step;
-        x * x + x + x + 1.0
-    } else {
-        0.0
+struct Event {
+    hz: f64,
+    gate: f64,
+    level: f64,
+    seed: u64,
+}
+
+/// Partial ratios, amplitudes and relative ring times.
+fn partials(material: Material) -> &'static [(f64, f64, f64)] {
+    match material {
+        Material::Piano => &[],
+        Material::Marimba => &[(1.0, 1.0, 1.0), (3.93, 0.3, 0.22), (9.2, 0.1, 0.08)],
+        Material::Vibraphone => &[(1.0, 1.0, 1.0), (3.99, 0.22, 0.45), (10.1, 0.07, 0.18)],
+        Material::Bell => &[
+            (0.5, 0.45, 1.3),
+            (1.0, 1.0, 1.0),
+            (1.19, 0.55, 0.8),
+            (1.5, 0.3, 0.6),
+            (2.0, 0.65, 0.5),
+            (2.67, 0.32, 0.35),
+            (3.01, 0.28, 0.3),
+            (4.1, 0.18, 0.2),
+            (5.43, 0.1, 0.14),
+        ],
+        Material::Glass => &[
+            (1.0, 1.0, 1.0),
+            (2.32, 0.5, 0.6),
+            (4.25, 0.3, 0.4),
+            (6.63, 0.16, 0.25),
+            (9.38, 0.08, 0.15),
+        ],
+        Material::Kalimba => &[(1.0, 1.0, 1.0), (5.95, 0.22, 0.12), (14.2, 0.06, 0.05)],
+        Material::Wood => &[(1.0, 1.0, 1.0), (2.57, 0.55, 0.5), (4.7, 0.28, 0.3)],
+        Material::Metal => &[
+            (1.0, 1.0, 1.0),
+            (1.59, 0.75, 0.9),
+            (2.14, 0.55, 0.8),
+            (2.3, 0.45, 0.7),
+            (2.65, 0.4, 0.6),
+            (2.92, 0.28, 0.5),
+            (3.6, 0.22, 0.4),
+            (4.15, 0.18, 0.35),
+        ],
+        Material::Organ => &[
+            (0.5, 0.45, 1.0),
+            (1.0, 1.0, 1.0),
+            (1.5, 0.3, 1.0),
+            (2.0, 0.55, 1.0),
+            (3.0, 0.3, 1.0),
+            (4.0, 0.25, 1.0),
+            (6.0, 0.1, 1.0),
+            (8.0, 0.14, 1.0),
+        ],
     }
 }
 
-fn oscillator(i: &Instrument, phase: f64, step: f64, rng: &mut fastrand::Rng) -> f64 {
-    let p = phase.rem_euclid(1.0);
-    let step = step.abs().clamp(1e-9, 0.5);
-    match i.wave {
-        Wave::Sine => (TAU * p).sin(),
-        Wave::Square => {
-            let naive = if p < i.duty { 1.0 } else { -1.0 };
-            naive + blep(p, step) - blep((p + 1.0 - i.duty).rem_euclid(1.0), step)
+fn resonator(i: &Instrument, hz: f64) -> Vec<Partial> {
+    let tilt = 0.4 + 1.2 * i.bright;
+    if i.material == Material::Piano {
+        // Stiff strings are slightly sharp above the fundamental, and two
+        // strings tuned apart give the slow beating of a real unison.
+        let ring = i.decay.max(0.05) * (220.0 / hz).sqrt().clamp(0.4, 2.0);
+        let mut out = Vec::new();
+        for n in 1..=18 {
+            let n = f64::from(n);
+            let freq = n * hz * (1.0 + 0.00035 * n * n).sqrt();
+            if freq > SR * 0.45 {
+                break;
+            }
+            let amp = 0.45 / n.powf(2.3 - tilt) * (PIANO_STRIKE * n).sin().abs().max(0.1);
+            let t60 = ring / (1.0 + 0.28 * (n - 1.0));
+            out.push(Partial::new(freq, amp, t60));
+            if n <= 8.0 {
+                out.push(Partial::new(freq * 1.0017, amp * 0.6, t60 * 1.4));
+            }
         }
-        Wave::Saw => 2.0 * p - 1.0 - blep(p, step),
-        Wave::Triangle => 2.0 * (2.0 * p - 1.0).abs() - 1.0,
-        Wave::Noise => rng.f64() * 2.0 - 1.0,
+        return out;
+    }
+    let sustained = i.material == Material::Organ;
+    partials(i.material)
+        .iter()
+        .enumerate()
+        .filter(|(_, (ratio, _, _))| hz * ratio < SR * 0.45)
+        .map(|(n, &(ratio, amp, ring))| {
+            let amp = if n == 0 { amp } else { amp * tilt };
+            let t60 = if sustained {
+                f64::INFINITY
+            } else {
+                i.decay.max(0.02) * ring
+            };
+            Partial::new(hz * ratio, amp * 0.45, t60)
+        })
+        .collect()
+}
+
+/// Strike position of the piano hammer, as a fraction of the string in radians.
+const PIANO_STRIKE: f64 = 0.39;
+
+/// Karplus-Strong string with an all-pass for exact tuning.
+struct StringLoop {
+    line: Vec<f64>,
+    at: usize,
+    previous: f64,
+    all_in: f64,
+    all_out: f64,
+    coefficient: f64,
+    gain: f64,
+    stretch: f64,
+}
+
+impl StringLoop {
+    fn new(i: &Instrument, hz: f64, noise: &mut Noise) -> Self {
+        let delay = SR / hz.clamp(20.0, SR / 8.0) - 0.5;
+        let length = (delay - 0.1).floor().max(2.0);
+        let fraction = delay - length;
+        let mut low = 0.0;
+        let soft = 0.15 + 0.85 * i.bright;
+        let burst: Vec<f64> = (0..length as usize)
+            .map(|_| {
+                low += soft * (noise.white() - low);
+                low
+            })
+            .collect();
+        // Plucking away from the middle removes some harmonics.
+        let pick = (length * 0.18) as usize + 1;
+        let line = (0..burst.len())
+            .map(|n| burst[n] - 0.8 * burst[(n + pick) % burst.len()])
+            .collect();
+        Self {
+            line,
+            at: 0,
+            previous: 0.0,
+            all_in: 0.0,
+            all_out: 0.0,
+            coefficient: (1.0 - fraction) / (1.0 + fraction),
+            gain: 0.001f64.powf(1.0 / (hz * i.decay.max(0.05))),
+            stretch: 0.5,
+        }
+    }
+
+    fn next_sample(&mut self) -> f64 {
+        let y = self.line[self.at];
+        let damped = self.gain * ((1.0 - self.stretch) * y + self.stretch * self.previous);
+        self.previous = y;
+        let tuned = self.coefficient * (damped - self.all_out) + self.all_in;
+        self.all_in = damped;
+        self.all_out = tuned;
+        self.line[self.at] = tuned;
+        self.at = (self.at + 1) % self.line.len();
+        y
     }
 }
 
-/// State-variable filter that stays stable while the cutoff moves.
-#[derive(Default)]
-struct Svf {
-    ic1: f64,
-    ic2: f64,
-    g: f64,
-}
-
-impl Svf {
-    fn run(&mut self, filter: &Filter, input: f64) -> f64 {
-        let k = 1.0 / filter.q;
-        let a1 = 1.0 / (1.0 + self.g * (self.g + k));
-        let a2 = self.g * a1;
-        let v3 = input - self.ic2;
-        let v1 = a1 * self.ic1 + a2 * v3;
-        let v2 = self.ic2 + a2 * self.ic1 + self.g * a2 * v3;
-        self.ic1 = 2.0 * v1 - self.ic1;
-        self.ic2 = 2.0 * v2 - self.ic2;
-        match filter.kind {
-            FilterKind::Low => v2,
-            FilterKind::Band => v1,
-            FilterKind::High => input - k * v1 - v2,
+/// One drum hit; returns samples until it has died away.
+fn drum(i: &Instrument, e: &Event) -> impl FnMut(f64) -> f64 {
+    const METAL: [f64; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
+    let kind = i.drum;
+    let decay = i.decay.max(0.005);
+    let hz = e.hz;
+    let bright = i.bright;
+    let mut noise = Noise::new(e.seed);
+    let (mut phase, mut second) = (0.0f64, 0.0f64);
+    let mut metal = [0.0f64; 6];
+    let mut high = Svf::new(
+        match kind {
+            Drum::Hat => 6500.0 + 3000.0 * bright,
+            Drum::Cymbal => 3500.0 + 2000.0 * bright,
+            _ => 1500.0,
+        },
+        0.7,
+    );
+    let mut band = Svf::new(
+        match kind {
+            Drum::Clap => 1100.0 + 900.0 * bright,
+            Drum::Shaker => 5000.0 + 2000.0 * bright,
+            _ => 3000.0 + 3000.0 * bright,
+        },
+        1.2,
+    );
+    move |t: f64| {
+        // Falls 60 dB in `decay` seconds.
+        let fall = |seconds: f64| (-6.9 * t / seconds).exp();
+        match kind {
+            Drum::Kick => {
+                phase += hz * (1.0 + 3.5 * (-t / 0.028).exp()) / SR;
+                let click = noise.white() * fall(0.006) * bright;
+                (1.6 * (TAU * phase).sin() * fall(decay)).tanh() + 0.3 * click
+            }
+            Drum::Tom => {
+                phase += hz * (1.0 + 0.7 * (-t / 0.05).exp()) / SR;
+                (TAU * phase).sin() * fall(decay) + 0.15 * noise.white() * fall(0.03)
+            }
+            Drum::Snare => {
+                phase += hz * (1.0 + 0.5 * (-t / 0.01).exp()) / SR;
+                second += hz * 1.78 / SR;
+                let shell = ((TAU * phase).sin() + 0.6 * (TAU * second).sin()) * fall(decay * 0.5);
+                let wires = high.run(FilterKind::High, noise.white()) * fall(decay);
+                0.55 * shell + 0.65 * wires
+            }
+            Drum::Hat | Drum::Cymbal => {
+                let mut sum = 0.0;
+                for (p, f) in metal.iter_mut().zip(METAL) {
+                    let step = f * hz / 205.3 / SR;
+                    *p += step;
+                    sum += square(*p, step.min(0.4), 0.5);
+                }
+                let hiss = if kind == Drum::Cymbal { 1.6 } else { 0.5 };
+                high.run(FilterKind::High, sum / 4.0 + hiss * noise.white()) * fall(decay) * 0.7
+            }
+            Drum::Clap => {
+                // Several hands land a few milliseconds apart.
+                let burst = if t < 0.03 {
+                    (-(t % 0.01) / 0.003).exp()
+                } else {
+                    (-6.9 * (t - 0.03) / decay).exp()
+                };
+                1.6 * band.run(FilterKind::Band, noise.white()) * burst
+            }
+            Drum::Rim => {
+                phase += 1750.0 / SR;
+                second += hz / SR;
+                ((TAU * phase).sin() * 0.6 + triangle(second) * 0.5) * fall(decay)
+            }
+            Drum::Shaker => {
+                let swell = (t / 0.025).min(1.0);
+                1.4 * band.run(FilterKind::Band, noise.white()) * swell * fall(decay)
+            }
         }
     }
 }
 
 /// Adds one note to `out`, starting at sample `at`.
-fn voice(i: &Instrument, hz: f64, gate: f64, level: f64, seed: u64, out: &mut [f32], at: usize) {
-    let mut rng = fastrand::Rng::with_seed(seed);
-    let len = ((gate + i.release) * SR) as usize;
-    let detune = 2f64.powf(i.detune / 1200.0);
-    let (mut phase, mut second, mut modulator) = (0.0f64, 0.0f64, 0.0f64);
-    let mut svf = Svf::default();
+fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
+    let gate = if i.wave == Wave::Drum { 0.0 } else { e.gate };
+    let len = ((gate + i.tail()) * SR) as usize;
     let end = out.len().min(at.saturating_add(len));
-    for (n, sample) in out[at.min(end)..end].iter_mut().enumerate() {
+    let start = at.min(end);
+    let mut noise = Noise::new(e.seed);
+    let copies = match i.wave {
+        Wave::Sine | Wave::Square | Wave::Saw | Wave::Triangle => i.unison.max(1) as usize,
+        _ => 1,
+    };
+    // Unison voices are spread evenly in pitch and across the stereo field.
+    let mut unison: Vec<(f64, f64, f64, f64)> = (0..copies)
+        .map(|k| {
+            let place = if copies == 1 {
+                0.0
+            } else {
+                2.0 * k as f64 / (copies - 1) as f64 - 1.0
+            };
+            let ratio = 2f64.powf(place * i.detune * (copies - 1) as f64 / 2400.0);
+            let side = if k % 2 == 0 { place } else { -place };
+            let angle = (side * i.spread + 1.0) * FRAC_PI_4;
+            let phase = if copies == 1 {
+                0.0
+            } else {
+                noise.white().abs()
+            };
+            (phase, ratio, angle.cos(), angle.sin())
+        })
+        .collect();
+    let normalize = 1.0 / (copies as f64).sqrt();
+    let mut modes = (i.wave == Wave::Modal).then(|| resonator(i, e.hz));
+    let mut string = (i.wave == Wave::Pluck).then(|| StringLoop::new(i, e.hz, &mut noise));
+    let mut hit = (i.wave == Wave::Drum).then(|| drum(i, e));
+    let mut filters = [Svf::default(); 2];
+    let mut air = Svf::new((e.hz * 2.0).min(9000.0), 3.0);
+    let (mut modulator, mut sub) = (0.0f64, 0.0f64);
+    let stereo = copies > 1 && i.spread > 0.0;
+    for n in 0..end - start {
         let t = n as f64 / SR;
         let progress = n as f64 / len.max(1) as f64;
         let mut semitones = i.slide * progress;
         if i.vibrato_depth > 0.0 {
-            semitones += i.vibrato_depth * (TAU * i.vibrato_rate * t).sin();
+            let onset = if i.vibrato_delay > 0.0 {
+                (t / i.vibrato_delay).min(1.0)
+            } else {
+                1.0
+            };
+            semitones += onset * i.vibrato_depth * (TAU * i.vibrato_rate * t).sin();
         }
-        let freq = (hz * 2f64.powf(semitones / 12.0)).min(SR / 2.0);
+        let freq = if semitones == 0.0 {
+            e.hz
+        } else {
+            (e.hz * 2f64.powf(semitones / 12.0)).min(SR * 0.45)
+        };
         let step = freq / SR;
-        phase += step;
         let mut offset = 0.0;
         if i.fm_depth > 0.0 {
             modulator += step * i.fm_ratio;
-            offset = i.fm_depth * (TAU * modulator).sin() / TAU;
+            let depth = if i.fm_decay > 0.0 {
+                i.fm_depth * (0.15 + 0.85 * (-3.0 * t / i.fm_decay).exp())
+            } else {
+                i.fm_depth
+            };
+            offset = depth * (TAU * modulator).sin() / TAU;
         }
-        let mut s = oscillator(i, phase + offset, step, &mut rng);
-        if i.detune > 0.0 {
-            second += step * detune;
-            s = 0.5 * (s + oscillator(i, second + offset, step * detune, &mut rng));
-        }
-        if i.noise > 0.0 {
-            s += (rng.f64() * 2.0 - 1.0 - s) * i.noise;
-        }
-        if let Some(f) = &i.filter {
-            if n % 16 == 0 {
-                let octaves = f.sweep * progress + f.lfo_depth * (TAU * f.lfo_rate * t).sin();
-                let cutoff = (f.cutoff * 2f64.powf(octaves)).clamp(10.0, SR * 0.45);
-                svf.g = (std::f64::consts::PI * cutoff / SR).tan();
+        let (mut left, mut right) = (0.0, 0.0);
+        if let Some(hit) = &mut hit {
+            left = hit(t);
+            right = left;
+        } else {
+            for (phase, ratio, pan_l, pan_r) in &mut unison {
+                let step = (step * *ratio).min(0.45);
+                *phase += step;
+                let p = *phase + offset;
+                let s = match i.wave {
+                    Wave::Sine => (TAU * p).sin(),
+                    Wave::Square => square(p, step, i.duty),
+                    Wave::Saw => saw(p, step),
+                    Wave::Triangle => triangle(p),
+                    Wave::Noise => noise.white(),
+                    Wave::Pink => noise.pink(),
+                    Wave::Brown => noise.brown(),
+                    Wave::Pluck => string.as_mut().map_or(0.0, StringLoop::next_sample),
+                    Wave::Modal => modes
+                        .as_mut()
+                        .map_or(0.0, |m| m.iter_mut().map(Partial::next_sample).sum()),
+                    Wave::Drum => 0.0,
+                };
+                if stereo {
+                    left += s * *pan_l * normalize * std::f64::consts::SQRT_2;
+                    right += s * *pan_r * normalize * std::f64::consts::SQRT_2;
+                } else {
+                    left += s * normalize;
+                }
             }
-            s = svf.run(f, s);
+            if !stereo {
+                right = left;
+            }
         }
-        if i.drive > 1.0 {
-            s = (s * i.drive).tanh() / i.drive.tanh();
+        let mut extra = 0.0;
+        if i.sub > 0.0 {
+            sub += step * 0.5;
+            extra += i.sub * (TAU * sub).sin();
         }
-        if i.crush > 0 {
-            let steps = f64::from(1u32 << (i.crush - 1));
-            s = (s * steps).round() / steps;
+        if i.breath > 0.0 {
+            extra += 2.0 * i.breath * air.run(FilterKind::Band, noise.white());
         }
-        if i.tremolo_depth > 0.0 {
-            s *= 1.0 - i.tremolo_depth * (0.5 - 0.5 * (TAU * i.tremolo_rate * t).cos());
-        }
+        let hiss = if i.noise > 0.0 { noise.white() } else { 0.0 };
+        let tremolo = if i.tremolo_depth > 0.0 {
+            1.0 - i.tremolo_depth * (0.5 - 0.5 * (TAU * i.tremolo_rate * t).cos())
+        } else {
+            1.0
+        };
+        let env = match i.wave {
+            Wave::Drum => 1.0,
+            // These decay on their own; the envelope only shapes the ends.
+            Wave::Pluck | Wave::Modal if i.material != Material::Organ => {
+                let attack = if i.attack > 0.0 {
+                    (t / i.attack).min(1.0)
+                } else {
+                    1.0
+                };
+                let damper = if t > gate && i.release > 0.0 {
+                    (1.0 - (t - gate) / i.release).max(0.0).powi(2)
+                } else {
+                    1.0
+                };
+                attack * damper
+            }
+            _ => envelope(i, t, gate),
+        };
         // A few milliseconds of fade keeps abrupt notes from clicking.
         let fade = ((len - n) as f64 / 96.0).min(1.0);
-        *sample += (s * envelope(i, t, gate) * level * fade) as f32;
+        let amp = env * e.level * fade * tremolo;
+        if let Some(f) = &i.filter {
+            if n % 16 == 0 {
+                let octaves = f.sweep * progress
+                    + f.lfo_depth * (TAU * f.lfo_rate * t).sin()
+                    + f.env * (-3.0 * t / f.env_decay).exp();
+                let cutoff = f.cutoff * 2f64.powf(octaves);
+                filters.iter_mut().for_each(|svf| svf.tune(cutoff, f.q));
+            }
+        }
+        for (channel, (s, svf)) in [left, right].into_iter().zip(&mut filters).enumerate() {
+            // Mono sources are computed once.
+            if channel == 1 && !stereo {
+                break;
+            }
+            let mut s = s + extra;
+            if i.noise > 0.0 {
+                s += (hiss - s) * i.noise;
+            }
+            if let Some(f) = &i.filter {
+                s = svf.run(f.kind, s);
+            }
+            if i.drive > 1.0 {
+                s = (s * i.drive).tanh() / i.drive.tanh();
+            }
+            if i.crush > 0 {
+                let steps = f64::from(1u32 << (i.crush - 1));
+                s = (s * steps).round() / steps;
+            }
+            let value = (s * amp) as f32;
+            if channel == 0 {
+                out.left[start + n] += value;
+                if !stereo {
+                    out.right[start + n] += value;
+                }
+            } else {
+                out.right[start + n] += value;
+            }
+        }
     }
 }
 
 struct Placed<'a> {
-    track: usize,
     note: &'a Note,
     at: f64,
+    velocity: f64,
+    seed: u64,
 }
 
-/// Renders the whole score, with its effects, normalized to `score.peak`.
+/// Places every note in time, applying swing and humanizing.
+fn schedule<'a>(score: &Score, parsed: &'a [Vec<Note>]) -> Vec<Vec<Placed<'a>>> {
+    let spb = 60.0 / score.bpm;
+    score
+        .tracks
+        .iter()
+        .zip(parsed)
+        .enumerate()
+        .map(|(index, (track, notes))| {
+            let mut rng = fastrand::Rng::with_seed(0x5eed ^ index as u64);
+            let mut placed = Vec::new();
+            if notes.is_empty() {
+                return placed;
+            }
+            let mut beat = track.start;
+            for _ in 0..track.repeat {
+                for note in notes {
+                    if !note.pitches.is_empty() {
+                        let off_beat = (beat.fract() - 0.5).abs() < 0.01;
+                        let swing = if off_beat { score.swing * 0.5 } else { 0.0 };
+                        let drift = score.humanize * 0.012 * (rng.f64() - 0.3);
+                        let touch = 1.0 - score.humanize * 0.22 * rng.f64();
+                        placed.push(Placed {
+                            note,
+                            at: ((beat + swing) * spb + drift).max(0.0),
+                            velocity: note.velocity * touch,
+                            seed: (index as u64) << 40 | (placed.len() as u64) << 8,
+                        });
+                    }
+                    beat += note.beats;
+                }
+            }
+            placed
+        })
+        .collect()
+}
+
+/// Renders the whole score, with its effects and loudness.
 pub fn render(score: &Score) -> Result<Audio> {
     let parsed = score.parse()?;
     let spb = 60.0 / score.bpm;
-    let mut placed = Vec::new();
+    let placed = schedule(score, &parsed);
     let mut length = 0.0f64;
-    for (index, (track, notes)) in score.tracks.iter().zip(&parsed).enumerate() {
-        if notes.is_empty() {
-            continue;
+    for (track, (notes, placed)) in score.tracks.iter().zip(parsed.iter().zip(&placed)) {
+        let beats: f64 = notes.iter().map(|n| n.beats).sum();
+        length = length.max((track.start + beats * f64::from(track.repeat)) * spb);
+        for p in placed {
+            let gate = if track.instrument.wave == Wave::Drum {
+                0.0
+            } else {
+                p.note.beats * spb
+            };
+            length = length.max(p.at + gate + track.instrument.tail());
         }
-        let mut beat = track.start;
-        for _ in 0..track.repeat {
-            for note in notes {
-                if !note.pitches.is_empty() {
-                    let at = beat * spb;
-                    length = length.max(at + note.beats * spb + track.instrument.release);
-                    placed.push(Placed {
-                        track: index,
-                        note,
-                        at,
-                    });
-                }
-                beat += note.beats;
-            }
-        }
-        length = length.max(beat * spb);
     }
     length += fx::tail_seconds(score);
 
     let samples = (length * SR).ceil() as usize;
-    let mut left = vec![0.0f32; samples];
-    let mut right = vec![0.0f32; samples];
-    let mut mono = vec![0.0f32; samples];
-    for (index, track) in score.tracks.iter().enumerate() {
-        mono.fill(0.0);
-        for (n, p) in placed.iter().enumerate().filter(|(_, p)| p.track == index) {
-            let level = p.note.velocity / (p.note.pitches.len() as f64).sqrt();
+    let mut dry = Audio::silence(samples);
+    let mut send = Audio::silence(if score.reverb.is_some() { samples } else { 0 });
+    let mut bus = Audio::silence(samples);
+    for (track, notes) in score.tracks.iter().zip(&placed) {
+        if notes.is_empty() {
+            continue;
+        }
+        bus.left.fill(0.0);
+        bus.right.fill(0.0);
+        for p in notes {
+            let level = p.velocity / (p.note.pitches.len() as f64).sqrt();
             for (k, &hz) in p.note.pitches.iter().enumerate() {
-                voice(
-                    &track.instrument,
+                let event = Event {
                     hz,
-                    p.note.beats * spb,
+                    gate: p.note.beats * spb,
                     level,
-                    (n as u64) << 8 | k as u64,
-                    &mut mono,
-                    (p.at * SR) as usize,
-                );
+                    seed: p.seed | k as u64,
+                };
+                voice(&track.instrument, &event, &mut bus, (p.at * SR) as usize);
             }
         }
-        // Equal-power panning.
+        if track.instrument.chorus > 0.0 {
+            fx::chorus(&mut bus, track.instrument.chorus);
+        }
+        // Balance control with equal power; center leaves both sides alone.
         let angle = (track.pan + 1.0) * FRAC_PI_4;
-        let (l, r) = (angle.cos() * track.gain, angle.sin() * track.gain);
-        for (i, &s) in mono.iter().enumerate() {
-            left[i] += s * l as f32;
-            right[i] += s * r as f32;
+        let scale = track.gain * std::f64::consts::FRAC_1_SQRT_2;
+        let sides = [
+            (
+                angle.cos() * scale,
+                &bus.left,
+                &mut dry.left,
+                &mut send.left,
+            ),
+            (
+                angle.sin() * scale,
+                &bus.right,
+                &mut dry.right,
+                &mut send.right,
+            ),
+        ];
+        for (gain, from, to, wet) in sides {
+            let gain = gain as f32;
+            for (out, &s) in to.iter_mut().zip(from) {
+                *out += s * gain;
+            }
+            let amount = gain * track.instrument.send as f32;
+            for (out, &s) in wet.iter_mut().zip(from) {
+                *out += s * amount;
+            }
         }
     }
-    let mut audio = Audio { left, right };
-    fx::master(score, &mut audio);
-    Ok(audio)
+    fx::master(score, &mut dry, &send);
+    Ok(dry)
 }

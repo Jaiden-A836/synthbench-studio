@@ -5,22 +5,30 @@
 //! [`render`](synth::render) it to stereo samples.
 //!
 //! ```
-//! use synthbench_studio::{sfx, synth};
+//! use synthbench_studio::{sfx, synth, Mood};
 //!
-//! let audio = synth::render(&sfx::generate(sfx::Kind::Coin, "0")).unwrap();
+//! let audio = synth::render(&sfx::generate(sfx::Kind::Coin, Mood::Happy, "7")).unwrap();
 //! assert!(audio.seconds() > 0.1);
 //! ```
 
 pub mod ambience;
+mod dsp;
 mod fx;
+pub mod gui;
+pub mod instruments;
+pub mod mood;
 pub mod music;
 pub mod player;
+pub mod request;
 pub mod score;
 pub mod sfx;
 pub mod synth;
+mod theory;
 pub mod wav;
 
-pub use score::{Echo, Filter, FilterKind, Instrument, Reverb, Score, Track, Wave};
+pub use fx::loudness;
+pub use mood::Mood;
+pub use score::{Drum, Echo, Filter, FilterKind, Instrument, Material, Reverb, Score, Track, Wave};
 pub use synth::{Audio, RATE};
 
 /// Turns any text into a random seed, the same on every machine (FNV-1a).

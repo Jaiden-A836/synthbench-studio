@@ -1,18 +1,23 @@
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
+use synthbench_studio::music::{self, Key, Style};
+use synthbench_studio::player::Player;
+use synthbench_studio::request::{from_description, random_seed, Request};
 use synthbench_studio::score::MAX_SECONDS;
-use synthbench_studio::{ambience, music, player, sfx, synth, wav, Score};
+use synthbench_studio::{ambience, gui, instruments, sfx, synth, wav, Mood, Score};
 
-/// Generate sound effects, music and ambience from code. Writes WAV files.
+/// Generate sound effects, music and ambience from code. Without a command,
+/// opens the studio window.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
     #[command(flatten)]
     output: Output,
 }
@@ -36,45 +41,85 @@ struct Output {
     play: bool,
 }
 
+#[derive(Args)]
+struct Common {
+    /// Any text; the same seed gives the same sound (default: a new one)
+    #[arg(short, long)]
+    seed: Option<String>,
+    #[arg(short, long, default_value = "neutral")]
+    mood: Mood,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Sound effect from a kind and a seed
+    /// Open the studio window
+    Gui,
+    /// Sound effect
     Sfx {
         kind: sfx::Kind,
-        /// Any text; 0 is the reference sound
-        #[arg(short, long, default_value = "0")]
-        seed: String,
+        #[command(flatten)]
+        common: Common,
         /// Number of variations to write
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100), conflicts_with_all = ["out", "save_score"])]
         count: u32,
     },
-    /// Piece of music from a style and a seed
+    /// Piece of music
     Music {
-        style: music::Style,
-        #[arg(short, long, default_value = "0")]
-        seed: String,
+        style: Style,
+        #[command(flatten)]
+        common: Common,
         /// Length in bars of four beats
-        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=128))]
+        #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=128))]
         bars: u32,
-        /// Key such as C, F# or Am (default: chosen by the seed)
+        /// Key such as C, F# or Am
         #[arg(long)]
-        key: Option<music::Key>,
+        key: Option<Key>,
         #[arg(long)]
         bpm: Option<f64>,
+        /// Melody instrument (see `instruments`)
+        #[arg(long, value_parser = instrument)]
+        lead: Option<String>,
+        /// Chord instrument
+        #[arg(long, value_parser = instrument)]
+        chords: Option<String>,
+        /// Bass instrument
+        #[arg(long, value_parser = instrument)]
+        bass: Option<String>,
+        #[arg(long)]
+        no_drums: bool,
     },
     /// Background soundscape
     Ambience {
         kind: ambience::Kind,
-        #[arg(short, long, default_value = "0")]
-        seed: String,
-        #[arg(long, default_value_t = 10.0)]
+        #[command(flatten)]
+        common: Common,
+        #[arg(long, default_value_t = 20.0)]
         seconds: f64,
+        /// Make the end flow into the start
+        #[arg(long = "loop")]
+        looped: bool,
+    },
+    /// Generate from a description, such as "sad rainy piano"
+    Describe {
+        text: Vec<String>,
+        #[arg(short, long)]
+        seed: Option<String>,
     },
     /// Render a score written as JSON
     Render {
         /// Score file, or - to read standard input
         score: PathBuf,
     },
+    /// List the instrument names
+    Instruments,
+}
+
+fn instrument(name: &str) -> Result<String, String> {
+    if instruments::find(name).is_some() {
+        Ok(name.to_owned())
+    } else {
+        Err("unknown instrument; run `synthbench-studio instruments`".to_owned())
+    }
 }
 
 fn read_score(path: &Path) -> Result<Score> {
@@ -131,43 +176,99 @@ fn produce(score: &Score, output: &Output) -> Result<()> {
     wav::write(file, &audio).with_context(|| format!("cannot write {}", path.display()))?;
     println!("Wrote {} ({:.2}s)", path.display(), audio.seconds());
     if output.play {
-        player::play(&audio)?;
+        let player = Player::open()?;
+        player.play(Arc::new(audio), 0.0, false);
+        player.wait()?;
     }
     Ok(())
 }
 
+/// Generates from a request, saying which seed reproduces it.
+fn make(request: &Request, seed: Option<String>, output: &Output) -> Result<()> {
+    let seed = seed.unwrap_or_else(random_seed);
+    println!("Seed {seed}");
+    produce(&request.score(&seed), output)
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    let score = match cli.command {
-        Command::Sfx { kind, seed, count } if count > 1 => {
-            for i in 1..=count {
-                let mut score = sfx::generate(kind, &format!("{seed}-{i}"));
-                score.name = format!("{}-{i}", kind.name());
-                produce(&score, &cli.output)?;
+    let Cli { command, output } = Cli::parse();
+    match command.unwrap_or(Command::Gui) {
+        Command::Gui => gui::run(output.dir),
+        Command::Sfx {
+            kind,
+            common,
+            count,
+        } => {
+            let request = Request::Sfx {
+                kind,
+                mood: common.mood,
+            };
+            if count == 1 {
+                return make(&request, common.seed, &output);
             }
-            return Ok(());
+            let seed = common.seed.unwrap_or_else(random_seed);
+            println!("Seed {seed}");
+            for i in 1..=count {
+                let mut score = request.score(&format!("{seed}-{i}"));
+                score.name = format!("{}-{i}", kind.name());
+                produce(&score, &output)?;
+            }
+            Ok(())
         }
-        Command::Sfx { kind, seed, .. } => sfx::generate(kind, &seed),
         Command::Music {
             style,
-            seed,
+            common,
             bars,
             key,
             bpm,
-        } => music::compose(style, &seed, bars, key, bpm),
+            lead,
+            chords,
+            bass,
+            no_drums,
+        } => {
+            let request = Request::Music(music::Options {
+                style,
+                mood: common.mood,
+                bars,
+                key,
+                bpm,
+                lead,
+                chords,
+                bass,
+                drums: !no_drums,
+            });
+            make(&request, common.seed, &output)
+        }
         Command::Ambience {
             kind,
-            seed,
+            common,
             seconds,
+            looped,
         } => {
             ensure!(
-                (1.0..=MAX_SECONDS - 10.0).contains(&seconds),
+                (1.0..=MAX_SECONDS - 20.0).contains(&seconds),
                 "--seconds must be between 1 and {}",
-                MAX_SECONDS - 10.0
+                MAX_SECONDS - 20.0
             );
-            ambience::generate(kind, &seed, seconds)
+            let request = Request::Ambience {
+                kind,
+                mood: common.mood,
+                seconds,
+                looped,
+            };
+            make(&request, common.seed, &output)
         }
-        Command::Render { score } => read_score(&score)?,
-    };
-    produce(&score, &cli.output)
+        Command::Describe { text, seed } => {
+            let (request, heard) = from_description(&text.join(" "));
+            println!("Understood: {heard}");
+            make(&request, seed, &output)
+        }
+        Command::Render { score } => produce(&read_score(&score)?, &output),
+        Command::Instruments => {
+            for name in instruments::all_names() {
+                println!("{name}");
+            }
+            Ok(())
+        }
+    }
 }

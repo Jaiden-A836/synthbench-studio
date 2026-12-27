@@ -1,0 +1,758 @@
+//! The studio window: pick SFX, Music or Ambience, a feeling and the details,
+//! then listen, look, edit the score and export.
+
+mod view;
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+
+use anyhow::{anyhow, Result};
+use clap::ValueEnum;
+use eframe::egui::{self, Color32, RichText};
+
+use crate::mood::Mood;
+use crate::music::{self, Key, Style};
+use crate::player::Player;
+use crate::request::{from_description, random_seed, Request};
+use crate::score::Score;
+use crate::synth::{self, Audio};
+use crate::{ambience, instruments, sfx, wav};
+
+const HISTORY: usize = 16;
+const AUTO: &str = "auto";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Sfx,
+    Music,
+    Ambience,
+}
+
+impl Mode {
+    const ALL: [Self; 3] = [Self::Sfx, Self::Music, Self::Ambience];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sfx => "Sound effects",
+            Self::Music => "Music",
+            Self::Ambience => "Ambience",
+        }
+    }
+
+    fn accent(self) -> Color32 {
+        match self {
+            Self::Sfx => Color32::from_rgb(255, 150, 80),
+            Self::Music => Color32::from_rgb(168, 130, 255),
+            Self::Ambience => Color32::from_rgb(70, 205, 175),
+        }
+    }
+}
+
+/// A rendered sound and everything needed to draw it.
+struct Take {
+    score: Score,
+    seed: Option<String>,
+    audio: Arc<Audio>,
+    peaks: Vec<[(f32, f32); 2]>,
+    picture: egui::ColorImage,
+    loudness: Option<f64>,
+}
+
+type Job = Result<Box<Take>>;
+
+fn make(score: Score, seed: Option<String>) -> Job {
+    let audio = synth::render(&score)?;
+    Ok(Box::new(Take {
+        peaks: view::peaks(&audio, 900),
+        picture: view::spectrogram(&audio),
+        loudness: crate::fx::loudness(&audio),
+        audio: Arc::new(audio),
+        score,
+        seed,
+    }))
+}
+
+pub struct Studio {
+    mode: Mode,
+    mood: Mood,
+    sfx: sfx::Kind,
+    style: Style,
+    scene: ambience::Kind,
+    bars: u32,
+    key: String,
+    bpm: Option<f64>,
+    lead: String,
+    chords: String,
+    bass: String,
+    drums: bool,
+    seconds: f64,
+    seamless: bool,
+    seed: String,
+    keep_seed: bool,
+    description: String,
+    code: String,
+    show_code: bool,
+    loop_playback: bool,
+    auto_play: bool,
+    status: String,
+    takes: Vec<Take>,
+    current: usize,
+    pending: Option<Receiver<Job>>,
+    texture: Option<(usize, egui::TextureHandle)>,
+    player: Option<Player>,
+    export_dir: PathBuf,
+    /// Counts takes so the spectrogram texture can be refreshed.
+    made: usize,
+}
+
+impl Studio {
+    pub fn new(export_dir: PathBuf) -> Self {
+        Self {
+            mode: Mode::Sfx,
+            mood: Mood::Neutral,
+            sfx: sfx::Kind::default(),
+            style: Style::default(),
+            scene: ambience::Kind::default(),
+            bars: 16,
+            key: AUTO.to_owned(),
+            bpm: None,
+            lead: AUTO.to_owned(),
+            chords: AUTO.to_owned(),
+            bass: AUTO.to_owned(),
+            drums: true,
+            seconds: 20.0,
+            seamless: true,
+            seed: random_seed(),
+            keep_seed: false,
+            description: String::new(),
+            code: String::new(),
+            show_code: false,
+            loop_playback: false,
+            auto_play: true,
+            status: "Pick a mode and press Generate.".to_owned(),
+            takes: Vec::new(),
+            current: 0,
+            pending: None,
+            texture: None,
+            player: None,
+            export_dir,
+            made: 0,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    /// Turns off playback after generating, for tests and quiet use.
+    pub fn set_auto_play(&mut self, on: bool) {
+        self.auto_play = on;
+    }
+
+    fn request(&self) -> Request {
+        let named = |s: &str| (s != AUTO).then(|| s.to_owned());
+        match self.mode {
+            Mode::Sfx => Request::Sfx {
+                kind: self.sfx,
+                mood: self.mood,
+            },
+            Mode::Music => Request::Music(music::Options {
+                style: self.style,
+                mood: self.mood,
+                bars: self.bars,
+                key: self.key.parse::<Key>().ok(),
+                bpm: self.bpm,
+                lead: named(&self.lead),
+                chords: named(&self.chords),
+                bass: named(&self.bass),
+                drums: self.drums,
+            }),
+            Mode::Ambience => Request::Ambience {
+                kind: self.scene,
+                mood: self.mood,
+                seconds: self.seconds,
+                looped: self.seamless,
+            },
+        }
+    }
+
+    /// Composes and renders on a worker thread.
+    pub fn generate(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        if !self.keep_seed {
+            self.seed = random_seed();
+        }
+        let request = self.request();
+        let seed = self.seed.clone();
+        self.spawn(ctx, move || make(request.score(&seed), Some(seed.clone())));
+    }
+
+    fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Job + Send + 'static) {
+        let (send, receive) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            // The window may have closed meanwhile.
+            let _ = send.send(job());
+            ctx.request_repaint();
+        });
+        self.pending = Some(receive);
+        self.status = "Rendering…".to_owned();
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Takes a finished render from the worker.
+    fn collect(&mut self) {
+        let Some(receive) = &self.pending else {
+            return;
+        };
+        let job = match receive.try_recv() {
+            Ok(job) => job,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(anyhow!("the renderer stopped")),
+        };
+        self.pending = None;
+        match job {
+            Ok(take) => {
+                self.code = take.score.to_json().unwrap_or_default();
+                self.status = format!("Made {}", take.score.name);
+                self.loop_playback = take.score.loop_fade > 0.0;
+                self.takes.insert(0, *take);
+                self.takes.truncate(HISTORY);
+                self.current = 0;
+                self.made += 1;
+                if self.auto_play {
+                    self.play(0.0);
+                }
+            }
+            Err(e) => self.status = format!("Error: {e:#}"),
+        }
+    }
+
+    fn take(&self) -> Option<&Take> {
+        self.takes.get(self.current)
+    }
+
+    fn play(&mut self, from: f64) {
+        let Some(audio) = self.take().map(|t| t.audio.clone()) else {
+            return;
+        };
+        if self.player.is_none() {
+            match Player::open() {
+                Ok(player) => self.player = Some(player),
+                Err(e) => {
+                    self.status = format!("Audio unavailable: {e:#}");
+                    return;
+                }
+            }
+        }
+        if let Some(player) = &self.player {
+            player.play(audio, from, self.loop_playback);
+        }
+    }
+
+    fn position(&self) -> Option<f64> {
+        self.player.as_ref().and_then(Player::position)
+    }
+
+    fn toggle_play(&mut self) {
+        match &self.player {
+            Some(player) if player.position().is_some() => player.stop(),
+            _ => self.play(0.0),
+        }
+    }
+
+    fn export(&mut self) {
+        let Some(take) = self.take() else {
+            return;
+        };
+        let result = (|| -> Result<PathBuf> {
+            let (path, file) = wav::create_unique(&self.export_dir, &take.score.name)?;
+            wav::write(file, &take.audio)?;
+            std::fs::write(path.with_extension("json"), take.score.to_json()?)?;
+            Ok(path)
+        })();
+        self.status = match result {
+            Ok(path) => format!("Saved {} and its score", path.display()),
+            Err(e) => format!("Export failed: {e:#}"),
+        };
+    }
+
+    fn describe(&mut self, ctx: &egui::Context) {
+        if self.description.trim().is_empty() {
+            return;
+        }
+        let (request, heard) = from_description(&self.description);
+        match request {
+            Request::Sfx { kind, mood } => {
+                (self.mode, self.sfx, self.mood) = (Mode::Sfx, kind, mood);
+            }
+            Request::Music(o) => {
+                (self.mode, self.style, self.mood) = (Mode::Music, o.style, o.mood);
+                self.lead = o.lead.unwrap_or_else(|| AUTO.to_owned());
+                self.chords = o.chords.unwrap_or_else(|| AUTO.to_owned());
+            }
+            Request::Ambience { kind, mood, .. } => {
+                (self.mode, self.scene, self.mood) = (Mode::Ambience, kind, mood);
+            }
+        }
+        self.generate(ctx);
+        self.status = format!("Understood: {heard}. Rendering…");
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SynthBench").size(22.0).strong());
+            ui.add_space(16.0);
+            for mode in Mode::ALL {
+                let on = self.mode == mode;
+                if chip(ui, mode.label(), on, mode.accent(), 16.0).clicked() {
+                    self.mode = mode;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let go = ui.button("Create").clicked();
+                let edit = egui::TextEdit::singleline(&mut self.description)
+                    .hint_text("Describe it: \"sad rainy piano\", \"epic explosion\"")
+                    .desired_width(330.0);
+                let entered =
+                    ui.add(edit).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if go || entered {
+                    self.describe(&ctx);
+                }
+            });
+        });
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        let accent = self.mode.accent();
+        match self.mode {
+            Mode::Sfx => {
+                heading(ui, "Effect");
+                grid(
+                    ui,
+                    sfx::Kind::value_variants(),
+                    &mut self.sfx,
+                    |k| k.name(),
+                    accent,
+                );
+            }
+            Mode::Music => {
+                heading(ui, "Style");
+                grid(
+                    ui,
+                    Style::value_variants(),
+                    &mut self.style,
+                    |s| s.name(),
+                    accent,
+                );
+            }
+            Mode::Ambience => {
+                heading(ui, "Scene");
+                grid(
+                    ui,
+                    ambience::Kind::value_variants(),
+                    &mut self.scene,
+                    |k| k.name(),
+                    accent,
+                );
+            }
+        }
+        heading(ui, "Feeling");
+        grid(
+            ui,
+            Mood::value_variants(),
+            &mut self.mood,
+            |m| m.name(),
+            accent,
+        );
+
+        match self.mode {
+            Mode::Sfx => {}
+            Mode::Music => {
+                heading(ui, "Arrangement");
+                ui.add(egui::Slider::new(&mut self.bars, 4..=64).text("bars"));
+                let mut fixed = self.bpm.is_some();
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut fixed, "set tempo");
+                    let mut bpm = self.bpm.unwrap_or(100.0);
+                    ui.add_enabled(fixed, egui::Slider::new(&mut bpm, 50.0..=180.0).text("bpm"));
+                    self.bpm = fixed.then_some(bpm.round());
+                });
+                let keys = [
+                    "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+                ];
+                let all: Vec<String> = keys
+                    .iter()
+                    .flat_map(|k| [(*k).to_owned(), format!("{k}m")])
+                    .collect();
+                choice(ui, "key", &mut self.key, all.iter().map(String::as_str));
+                choice(ui, "lead", &mut self.lead, instruments::NAMES.into_iter());
+                choice(
+                    ui,
+                    "chords",
+                    &mut self.chords,
+                    instruments::NAMES.into_iter(),
+                );
+                choice(
+                    ui,
+                    "bass",
+                    &mut self.bass,
+                    instruments::all_names().filter(|n| n.contains("bass")),
+                );
+                ui.checkbox(&mut self.drums, "drums");
+            }
+            Mode::Ambience => {
+                heading(ui, "Length");
+                ui.add(
+                    egui::Slider::new(&mut self.seconds, 5.0..=300.0)
+                        .logarithmic(true)
+                        .text("seconds"),
+                );
+                ui.checkbox(&mut self.seamless, "seamless loop");
+            }
+        }
+
+        heading(ui, "Seed");
+        ui.horizontal(|ui| {
+            let label = ui.label("seed");
+            ui.add(egui::TextEdit::singleline(&mut self.seed).desired_width(130.0))
+                .labelled_by(label.id);
+            ui.checkbox(&mut self.keep_seed, "keep");
+        });
+        ui.label(
+            RichText::new("Unless kept, every Generate is new.")
+                .small()
+                .weak(),
+        );
+    }
+
+    fn generate_button(&mut self, ui: &mut egui::Ui) {
+        let text = if self.is_busy() {
+            "Rendering…"
+        } else {
+            "Generate  (G)"
+        };
+        let button = egui::Button::new(
+            RichText::new(text)
+                .size(18.0)
+                .strong()
+                .color(Color32::BLACK),
+        )
+        .fill(self.mode.accent())
+        .min_size(egui::vec2(ui.available_width(), 44.0));
+        if ui.add_enabled(!self.is_busy(), button).clicked() {
+            let ctx = ui.ctx().clone();
+            self.generate(&ctx);
+        }
+    }
+
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let playing = self.position().is_some();
+            let label = if playing {
+                "Stop  (space)"
+            } else {
+                "Play  (space)"
+            };
+            let has = self.take().is_some();
+            if ui
+                .add_enabled(
+                    has,
+                    egui::Button::new(label).min_size(egui::vec2(120.0, 28.0)),
+                )
+                .clicked()
+            {
+                self.toggle_play();
+            }
+            if ui.checkbox(&mut self.loop_playback, "loop").changed() {
+                if let Some(player) = &self.player {
+                    player.set_looped(self.loop_playback);
+                }
+            }
+            ui.checkbox(&mut self.auto_play, "play new sounds");
+            if ui
+                .add_enabled(has, egui::Button::new("Export WAV + score"))
+                .clicked()
+            {
+                self.export();
+            }
+            ui.separator();
+            ui.label(RichText::new(&self.status).weak());
+        });
+    }
+
+    fn history(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "History");
+        if self.takes.is_empty() {
+            ui.label(RichText::new("Nothing yet.").weak());
+        }
+        let mut chosen = None;
+        for (i, take) in self.takes.iter().enumerate() {
+            let seed = take.seed.as_deref().unwrap_or("edited");
+            let text = format!("{}\n{:.1}s · {seed}", take.score.name, take.audio.seconds());
+            if ui.selectable_label(i == self.current, text).clicked() {
+                chosen = Some(i);
+            }
+        }
+        if let Some(i) = chosen {
+            self.current = i;
+            self.made += 1;
+            if let Some(take) = self.takes.get(i) {
+                self.code = take.score.to_json().unwrap_or_default();
+                if let Some(seed) = &take.seed {
+                    self.seed.clone_from(seed);
+                }
+            }
+            self.play(0.0);
+        }
+    }
+
+    fn stage(&mut self, ui: &mut egui::Ui) {
+        let accent = self.mode.accent();
+        ui.horizontal(|ui| {
+            if chip(ui, "Sound", !self.show_code, accent, 14.0).clicked() {
+                self.show_code = false;
+            }
+            if chip(ui, "Code", self.show_code, accent, 14.0).clicked() {
+                self.show_code = true;
+            }
+        });
+        ui.add_space(6.0);
+        if self.show_code {
+            self.editor(ui);
+            return;
+        }
+        let position = self.position();
+        let Some(take) = self.takes.get(self.current) else {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Nothing to hear yet").size(24.0));
+                ui.label(RichText::new("Choose on the left, then press Generate.").weak());
+            });
+            return;
+        };
+        ui.label(
+            RichText::new(&take.score.name)
+                .size(24.0)
+                .strong()
+                .color(accent),
+        );
+        let loudness = take
+            .loudness
+            .map_or_else(String::new, |l| format!("  ·  {l:.1} LUFS"));
+        ui.label(
+            RichText::new(format!(
+                "{:.2}s  ·  layers: {}  ·  {:.0} bpm{loudness}",
+                take.audio.seconds(),
+                take.score.tracks.len(),
+                take.score.bpm
+            ))
+            .weak(),
+        );
+        ui.add_space(8.0);
+        let height = (ui.available_height() * 0.52).max(120.0);
+        let seek = view::waveform(
+            ui,
+            &take.peaks,
+            take.audio.seconds(),
+            position,
+            accent,
+            height,
+        );
+        ui.add_space(8.0);
+        if self.texture.as_ref().is_none_or(|(n, _)| *n != self.made) {
+            let handle = ui.ctx().load_texture(
+                "spectrogram",
+                take.picture.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            self.texture = Some((self.made, handle));
+        }
+        if let Some((_, texture)) = &self.texture {
+            let size = egui::vec2(ui.available_width(), ui.available_height().max(60.0));
+            ui.add(
+                egui::Image::new(texture)
+                    .fit_to_exact_size(size)
+                    .maintain_aspect_ratio(false)
+                    .corner_radius(10),
+            );
+        }
+        if let Some(seconds) = seek {
+            self.play(seconds);
+        }
+    }
+
+    fn editor(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("The score behind the sound. Change it and render.").weak());
+        if ui
+            .add_enabled(
+                !self.is_busy() && !self.code.is_empty(),
+                egui::Button::new("Render code"),
+            )
+            .clicked()
+        {
+            match Score::from_json(&self.code) {
+                Ok(score) => {
+                    let ctx = ui.ctx().clone();
+                    self.spawn(&ctx, move || make(score, None));
+                }
+                Err(e) => self.status = format!("Error: {e:#}"),
+            }
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let label = ui.label(RichText::new("score JSON").small().weak());
+            ui.add(
+                egui::TextEdit::multiline(&mut self.code)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(30),
+            )
+            .labelled_by(label.id);
+        });
+    }
+
+    /// Draws the whole window.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.collect();
+        let ctx = ui.ctx().clone();
+        if ctx.memory(|m| m.focused()).is_none() {
+            let (space, again) =
+                ctx.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::G)));
+            if space {
+                self.toggle_play();
+            }
+            if again {
+                self.generate(&ctx);
+            }
+        }
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.add_space(8.0);
+            self.top_bar(ui);
+            ui.add_space(8.0);
+        });
+        egui::Panel::bottom("transport").show(ui, |ui| {
+            ui.add_space(6.0);
+            self.transport(ui);
+            ui.add_space(6.0);
+        });
+        egui::Panel::left("settings")
+            .exact_size(330.0)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                self.generate_button(ui);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.settings(ui));
+            });
+        egui::Panel::right("history")
+            .exact_size(180.0)
+            .resizable(false)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.history(ui));
+            });
+        egui::CentralPanel::default().show(ui, |ui| self.stage(ui));
+        if self.position().is_some() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(text.to_uppercase()).small().strong().weak());
+    ui.add_space(2.0);
+}
+
+fn chip(ui: &mut egui::Ui, text: &str, on: bool, accent: Color32, size: f32) -> egui::Response {
+    let label = RichText::new(text).size(size);
+    let button = if on {
+        egui::Button::new(label.color(Color32::BLACK).strong()).fill(accent)
+    } else {
+        egui::Button::new(label)
+    };
+    ui.add(button.corner_radius(14).selected(on))
+}
+
+/// A wrapped row of chips that selects one value.
+fn grid<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    values: &[T],
+    selected: &mut T,
+    name: impl Fn(T) -> &'static str,
+    accent: Color32,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for &value in values {
+            if chip(ui, name(value), *selected == value, accent, 13.0).clicked() {
+                *selected = value;
+            }
+        }
+    });
+}
+
+fn choice<'a>(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: &mut String,
+    options: impl Iterator<Item = &'a str>,
+) {
+    egui::ComboBox::from_label(label)
+        .selected_text(selected.clone())
+        .width(170.0)
+        .show_ui(ui, |ui| {
+            for option in std::iter::once(AUTO).chain(options) {
+                ui.selectable_value(selected, option.to_owned(), option);
+            }
+        });
+}
+
+/// Colors and spacing for the whole window.
+pub fn style(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(22, 24, 36);
+    visuals.window_fill = Color32::from_rgb(28, 30, 44);
+    visuals.extreme_bg_color = Color32::from_rgb(14, 16, 26);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(40, 43, 62);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 60, 86);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+    });
+}
+
+impl eframe::App for Studio {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+/// Opens the window and runs until it is closed.
+pub fn run(export_dir: PathBuf) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 780.0])
+            .with_min_inner_size([940.0, 620.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "SynthBench Studio",
+        options,
+        Box::new(|cc| {
+            style(&cc.egui_ctx);
+            Ok(Box::new(Studio::new(export_dir)))
+        }),
+    )
+    .map_err(|e| anyhow!("cannot open the window: {e}"))
+}

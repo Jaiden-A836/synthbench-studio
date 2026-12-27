@@ -19,6 +19,15 @@ pub struct Score {
     pub bpm: f64,
     /// Level of the loudest sample in the result, 0 to 1.
     pub peak: f64,
+    /// Delays off-beat eighth notes, 0 (straight) to 0.5.
+    pub swing: f64,
+    /// Random timing and loudness variation between notes, 0 to 1.
+    pub humanize: f64,
+    /// Target loudness in LUFS. Without it the result is only peak normalized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
+    /// Seconds of crossfade that make the result loop without a seam; 0 is off.
+    pub loop_fade: f64,
     pub tracks: Vec<Track>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub echo: Option<Echo>,
@@ -32,6 +41,10 @@ impl Default for Score {
             name: "untitled".to_owned(),
             bpm: 120.0,
             peak: 0.89,
+            swing: 0.0,
+            humanize: 0.0,
+            loudness: None,
+            loop_fade: 0.0,
             tracks: Vec::new(),
             echo: None,
             reverb: None,
@@ -42,6 +55,8 @@ impl Default for Score {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Track {
+    /// An instrument object, or the name of one in the library such as `"piano"`.
+    #[serde(deserialize_with = "instrument_or_name")]
     pub instrument: Instrument,
     /// Notes separated by spaces: `C4`, `F#3:0.5`, `440hz:2@0.6`,
     /// `C4+E4+G4:4` for a chord, `r:1` for a rest. `|` is ignored.
@@ -76,13 +91,75 @@ pub enum Wave {
     Square,
     Saw,
     Triangle,
+    /// White noise.
     Noise,
+    /// Noise that falls 3 dB per octave.
+    Pink,
+    /// Noise that falls 6 dB per octave.
+    Brown,
+    /// Plucked string (Karplus-Strong); `decay` is the ring time.
+    Pluck,
+    /// Struck or blown resonator made of partials; see `material`.
+    Modal,
+    /// Drum synthesizer; see `drum`.
+    Drum,
+}
+
+/// Partial structure used by [`Wave::Modal`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Material {
+    #[default]
+    Piano,
+    Marimba,
+    Vibraphone,
+    Bell,
+    Glass,
+    Kalimba,
+    Wood,
+    Metal,
+    Organ,
+}
+
+/// Drum used by [`Wave::Drum`]; the note's pitch tunes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Drum {
+    #[default]
+    Kick,
+    Snare,
+    Hat,
+    Clap,
+    Tom,
+    Cymbal,
+    Rim,
+    Shaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Instrument {
     pub wave: Wave,
+    pub material: Material,
+    pub drum: Drum,
+    /// Number of detuned copies of the oscillator, 1 to 7, spread by `detune`.
+    pub unison: u32,
+    /// Stereo width of the unison voices, 0 to 1.
+    pub spread: f64,
+    /// Level of a sine one octave below.
+    pub sub: f64,
+    /// Filtered noise that follows the pitch, for blown and bowed sounds.
+    pub breath: f64,
+    /// Brightness of plucked strings and struck resonators, 0 to 1.
+    pub bright: f64,
+    /// Seconds for the FM depth to die away; 0 keeps it constant.
+    pub fm_decay: f64,
+    /// Seconds before vibrato reaches full depth.
+    pub vibrato_delay: f64,
+    /// Stereo chorus amount.
+    pub chorus: f64,
+    /// Share of the score's reverb this instrument gets.
+    pub send: f64,
     /// Square wave duty cycle.
     pub duty: f64,
     /// Envelope times in seconds; `sustain` is a level from 0 to 1.
@@ -102,7 +179,7 @@ pub struct Instrument {
     pub tremolo_depth: f64,
     /// Share of white noise mixed into the oscillator.
     pub noise: f64,
-    /// Adds a second oscillator this many cents away; 0 is off.
+    /// Cents between unison voices.
     pub detune: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<Filter>,
@@ -116,6 +193,17 @@ impl Default for Instrument {
     fn default() -> Self {
         Self {
             wave: Wave::Sine,
+            material: Material::Piano,
+            drum: Drum::Kick,
+            unison: 1,
+            spread: 0.5,
+            sub: 0.0,
+            breath: 0.0,
+            bright: 0.5,
+            fm_decay: 0.0,
+            vibrato_delay: 0.0,
+            chorus: 0.0,
+            send: 1.0,
             duty: 0.5,
             attack: 0.005,
             decay: 0.08,
@@ -158,6 +246,10 @@ pub struct Filter {
     pub lfo_rate: f64,
     /// Octaves.
     pub lfo_depth: f64,
+    /// Octaves the cutoff starts above its resting value on each note.
+    pub env: f64,
+    /// Seconds for that envelope to fall.
+    pub env_decay: f64,
 }
 
 impl Default for Filter {
@@ -169,6 +261,8 @@ impl Default for Filter {
             sweep: 0.0,
             lfo_rate: 0.0,
             lfo_depth: 0.0,
+            env: 0.0,
+            env_decay: 0.2,
         }
     }
 }
@@ -187,6 +281,29 @@ pub struct Reverb {
     /// Room size, 0 to 1.
     pub room: f64,
     pub mix: f64,
+    /// How fast high frequencies die away, 0 to 1.
+    #[serde(default = "half")]
+    pub damp: f64,
+}
+
+fn half() -> f64 {
+    0.5
+}
+
+fn instrument_or_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Instrument, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Choice {
+        Name(String),
+        Custom(Box<serde_json::Value>),
+    }
+    match Choice::deserialize(deserializer)? {
+        Choice::Name(name) => crate::instruments::find(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown instrument {name:?}"))),
+        Choice::Custom(value) => Instrument::deserialize(*value).map_err(serde::de::Error::custom),
+    }
 }
 
 /// One parsed note or chord; no pitches means a rest.
@@ -275,6 +392,14 @@ fn check(name: &str, value: f64, lo: f64, hi: f64) -> Result<()> {
 }
 
 impl Instrument {
+    /// Longest time a note can sound after it is let go, in seconds.
+    pub fn tail(&self) -> f64 {
+        match self.wave {
+            Wave::Drum => self.decay * 1.5 + 0.05,
+            _ => self.release,
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         check("duty", self.duty, 0.05, 0.95)?;
         check("attack", self.attack, 0.0, 30.0)?;
@@ -290,6 +415,15 @@ impl Instrument {
         check("tremolo_depth", self.tremolo_depth, 0.0, 1.0)?;
         check("noise", self.noise, 0.0, 1.0)?;
         check("detune", self.detune, 0.0, 1200.0)?;
+        ensure!((1..=7).contains(&self.unison), "unison must be 1 to 7");
+        check("spread", self.spread, 0.0, 1.0)?;
+        check("sub", self.sub, 0.0, 1.0)?;
+        check("breath", self.breath, 0.0, 1.0)?;
+        check("bright", self.bright, 0.0, 1.0)?;
+        check("fm_decay", self.fm_decay, 0.0, 30.0)?;
+        check("vibrato_delay", self.vibrato_delay, 0.0, 10.0)?;
+        check("chorus", self.chorus, 0.0, 1.0)?;
+        check("send", self.send, 0.0, 2.0)?;
         check("drive", self.drive, 1.0, 20.0)?;
         ensure!(
             self.crush == 0 || (2..=16).contains(&self.crush),
@@ -301,6 +435,8 @@ impl Instrument {
             check("filter sweep", f.sweep, -12.0, 12.0)?;
             check("filter lfo_rate", f.lfo_rate, 0.0, 200.0)?;
             check("filter lfo_depth", f.lfo_depth, 0.0, 8.0)?;
+            check("filter env", f.env, -10.0, 10.0)?;
+            check("filter env_decay", f.env_decay, 0.001, 30.0)?;
         }
         Ok(())
     }
@@ -321,6 +457,12 @@ impl Score {
     pub fn parse(&self) -> Result<Vec<Vec<Note>>> {
         check("bpm", self.bpm, 10.0, 999.0)?;
         check("peak", self.peak, 0.0, 1.0)?;
+        check("swing", self.swing, 0.0, 0.5)?;
+        check("humanize", self.humanize, 0.0, 1.0)?;
+        check("loop_fade", self.loop_fade, 0.0, 10.0)?;
+        if let Some(lufs) = self.loudness {
+            check("loudness", lufs, -60.0, -6.0)?;
+        }
         ensure!(
             (1..=MAX_TRACKS).contains(&self.tracks.len()),
             "a score needs 1 to {MAX_TRACKS} tracks"
@@ -333,6 +475,7 @@ impl Score {
         if let Some(r) = &self.reverb {
             check("reverb room", r.room, 0.0, 1.0)?;
             check("reverb mix", r.mix, 0.0, 1.0)?;
+            check("reverb damp", r.damp, 0.0, 1.0)?;
         }
         let spb = 60.0 / self.bpm;
         let (mut count, mut voiced) = (0usize, 0.0f64);
@@ -355,7 +498,9 @@ impl Score {
             for note in &notes {
                 let voices = note.pitches.len().saturating_mul(repeat);
                 count = count.saturating_add(voices);
-                voiced += voices as f64 * (note.beats * spb + track.instrument.release);
+                voiced += voices as f64
+                    * (note.beats * spb + track.instrument.tail())
+                    * f64::from(track.instrument.unison.max(1));
             }
             ensure!(
                 count <= MAX_NOTES && voiced <= MAX_VOICE_SECONDS,
