@@ -1,0 +1,56 @@
+{
+ "slug": "acutally-not-too-bad-good-start",
+ "title": "Acutally not too bad for a good start",
+ "goal": "Acutally not too bad for a good start\n\nAlrighty lets go ahead and greatly enahnce this:\nso acutally look at the GUI and enahcne it, fix it all up. there should proabbly be some modse to pick from:\nambeince\nmusic\nSFX\n\n\nI want you to look up sound desing, copmsing, etc etc about how ti works in the real world. your gonna need very complex algorithms to ensure that it makes high quality high end sounds, it all has to be very polished...\n\nI should be able to gerneate soem thigns based on feeling too, instruments, etc etc\n\nAlso, you cant have the exact same patterns eveyr signle time either...\n\nThis is going to be very complex, so i'd adivse you to maybe look at some open soruce projects to copy from, upstream, or something else.",
+ "status": "done",
+ "created": 1798331200.566748,
+ "source": "prompt",
+ "next_id": 6,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Upgrade synthesis engine and master chain",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 2,
+   "text": "Add instrument library, moods and a structured composer",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 3,
+   "text": "Expand sound effect and ambience design with varied recipes",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 4,
+   "text": "Build a GUI with SFX, music and ambience modes",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 5,
+   "text": "Verify audio quality and GUI, update docs",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [],
+ "touched": [],
+ "start_head": "09baba6cd71bea3fe73c391b0a89891fe3e2c23f",
+ "updated": 1798332596.667592
+}
