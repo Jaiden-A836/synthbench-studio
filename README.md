@@ -13,8 +13,8 @@ Pick one in the window, or with `--quality` (`-q`) on any command; scores store 
 
 | Tier | Sound |
 | --- | --- |
-| `epic` (default) | per-track EQ, compression, saturation and doubling; multiband mastering, early reflections, wide stereo |
-| `high` | per-track and master EQ and compression |
+| `epic` (default) | pressure-sensitive wind and bow harmonics, piano string groups, varied pluck positions, acoustic resonances, per-track EQ, compression, saturation and doubling, multiband mastering, early reflections, wide stereo |
+| `high` | instrument body resonances and attack detail, per-track and master EQ and compression |
 | `medium` | the plain synthesizer |
 | `low` | narrow band, nearly mono, coarse |
 | `retro` | 8-bit sound chip: square, triangle and noise voices, arpeggiated chords, mono |
@@ -67,7 +67,7 @@ Descriptions are matched by keyword, not by a language model. Words it does not 
 ## How it works
 
 - **Sound effects** layer transient, body and tail. Each kind has several designs; the seed picks and varies one.
-- **Music** builds one of several song forms (intro, verses, builds, outro), a functional chord progression with voice leading per section, motif-based melody, bass lines, guitar riffs, arpeggios and drum grooves with fills, swing and humanized timing. Moods set tempo, mode, brightness, density and space.
+- **Music** chooses a seeded form with weighted section lengths. A piece can start on the hook, trade phrases between instruments, revisit a theme, move through new material, break down to bass and drums or end on a solo. The composer uses a functional chord progression with voice leading per section, motif-based melody, bass lines, guitar riffs, arpeggios and drum grooves with fills, swing and humanized timing. Moods set tempo, mode, brightness, density and space.
 - **Ambience** combines filtered noise beds with randomly scattered events.
 - **Synthesis:** PolyBLEP oscillators with unison, FM, Karplus-Strong strings, modal and additive resonators, drum synthesis, wavefolding, ring modulation, vocal formants, amplifier distortion, state-variable filters.
 - **Mastering:** chorus, echo, feedback delay network reverb, compression, BS.1770 loudness targeting and a look-ahead limiter.
