@@ -267,3 +267,36 @@ fn every_quality_tier_sounds_different() {
         assert_ne!(renders[0].left, renders[0].right, "{}", score.name);
     }
 }
+
+#[test]
+fn acoustic_tiers_preserve_the_score_and_repeat() {
+    for name in [
+        "violin",
+        "clarinet",
+        "flute",
+        "trumpet",
+        "grand_piano",
+        "nylon_guitar",
+        "upright_bass",
+        "harp",
+    ] {
+        let json =
+            format!(r#"{{"tracks":[{{"instrument":"{name}","notes":"C4+E4:0.5 D4:0.5"}}]}}"#);
+        let mut score = Score::from_json(&json).unwrap();
+        let saved = Score::from_json(&score.to_json().unwrap()).unwrap();
+        assert_eq!(score, saved);
+        let epic = check(&score);
+        assert_eq!(epic, synth::render(&saved).unwrap());
+        score.tracks[0].instrument.body = Default::default();
+        assert_ne!(epic, check(&score), "{name}");
+        score.quality = Quality::Medium;
+        let plain = check(&score);
+        assert_eq!(
+            plain,
+            check(&Score {
+                quality: Quality::Medium,
+                ..saved
+            })
+        );
+    }
+}
