@@ -1,0 +1,24 @@
+{
+ "slug": "vary-song-forms-improve-instrument-realism",
+ "title": "Vary song forms and improve instrument realism by quality tier",
+ "goal": "",
+ "status": "done",
+ "created": 1798496663.1804538,
+ "source": "agent",
+ "next_id": 2,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Expand arrangements, model acoustic voices, verify tiers and song lengths",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [],
+ "touched": [],
+ "start_head": "b3edac07c516b0b2a01f5a6ce9b06645a7c4c46a",
+ "updated": 1798497056.502475
+}
