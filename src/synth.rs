@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::dsp::{saw, square, triangle, Noise, Partial, Svf, SR};
 use crate::fx;
 use crate::quality::{self, Quality};
-use crate::score::{Drum, FilterKind, Instrument, Material, Note, Score, Vowel, Wave};
+use crate::score::{Body, Drum, FilterKind, Instrument, Material, Note, Score, Vowel, Wave};
 
 pub const RATE: u32 = 44_100;
 
@@ -157,14 +157,20 @@ fn partials(material: Material) -> &'static [(f64, f64, f64)] {
     }
 }
 
-fn resonator(i: &Instrument, hz: f64) -> Vec<Partial> {
+fn resonator(i: &Instrument, hz: f64, quality: Quality, level: f64) -> Vec<Partial> {
     let tilt = 0.4 + 1.2 * i.bright;
     if i.material == Material::Piano {
         // Stiff strings are slightly sharp above the fundamental, and two
         // strings tuned apart give the slow beating of a real unison.
         let ring = i.decay.max(0.05) * (220.0 / hz).sqrt().clamp(0.4, 2.0);
         let mut out = Vec::new();
-        for n in 1..=18 {
+        let concert = quality == Quality::Epic && i.body == Body::Piano;
+        let tilt = if concert {
+            tilt + 0.45 * (level.clamp(0., 1.) - 0.75)
+        } else {
+            tilt
+        };
+        for n in 1..=if concert { 30 } else { 18 } {
             let n = f64::from(n);
             let freq = n * hz * (1.0 + 0.00035 * n * n).sqrt();
             if freq > SR * 0.45 {
@@ -173,6 +179,9 @@ fn resonator(i: &Instrument, hz: f64) -> Vec<Partial> {
             let amp = 0.45 / n.powf(2.3 - tilt) * (PIANO_STRIKE * n).sin().abs().max(0.1);
             let t60 = ring / (1.0 + 0.28 * (n - 1.0));
             out.push(Partial::new(freq, amp, t60));
+            if concert && n <= 10.0 && hz >= 160.0 {
+                out.push(Partial::new(freq * 0.9991, amp * 0.35, t60 * 1.15));
+            }
             if n <= 8.0 {
                 out.push(Partial::new(freq * 1.0017, amp * 0.6, t60 * 1.4));
             }
@@ -212,7 +221,7 @@ struct StringLoop {
 }
 
 impl StringLoop {
-    fn new(i: &Instrument, hz: f64, noise: &mut Noise) -> Self {
+    fn new(i: &Instrument, hz: f64, noise: &mut Noise, quality: Quality) -> Self {
         let delay = SR / hz.clamp(20.0, SR / 8.0) - 0.5;
         let length = (delay - 0.1).floor().max(2.0);
         let fraction = delay - length;
@@ -225,7 +234,12 @@ impl StringLoop {
             })
             .collect();
         // Plucking away from the middle removes some harmonics.
-        let pick = (length * 0.18) as usize + 1;
+        let position = if quality == Quality::Epic && i.body != Body::None {
+            0.2 + 0.07 * noise.white()
+        } else {
+            0.18
+        };
+        let pick = (length * position) as usize + 1;
         let line = (0..burst.len())
             .map(|n| burst[n] - 0.8 * burst[(n + pick) % burst.len()])
             .collect();
@@ -410,13 +424,128 @@ fn drum(i: &Instrument, e: &Event) -> impl FnMut(f64) -> f64 {
     }
 }
 
+/// Resonances stay at the same frequencies across the player's range.
+/// The lower mode carries the body, the upper one colours the attack.
+struct Acoustic {
+    modes: [[Svf; 2]; 2],
+    contact: Svf,
+    transient: f64,
+    decay: f64,
+    pressure: f64,
+    colour: f64,
+    detail: f64,
+}
+
+impl Acoustic {
+    fn new(body: Body, quality: Quality, event: &Event) -> Option<Self> {
+        if !quality.studio() {
+            return None;
+        }
+        let (low, high, attack, seconds, pressure) = match body {
+            Body::None => return None,
+            Body::Bow => (470., 2750., 0.22, 0.085, 0.04),
+            Body::Reed => (850., 2100., 0.16, 0.055, 0.055),
+            Body::Air => (1150., 3450., 0.32, 0.075, 0.07),
+            Body::Brass => (620., 1550., 0.15, 0.045, 0.035),
+            Body::Guitar => (105., 215., 0.14, 0.012, 0.),
+            Body::Bass => (82., 245., 0.1, 0.024, 0.),
+            Body::Piano => (190., 540., 0.075, 0.018, 0.),
+            Body::Wood => (410., 980., 0.09, 0.01, 0.),
+        };
+        let mut rng = Noise::new(event.seed ^ 0x5a1f);
+        let detail = if quality == Quality::Epic { 1.0 } else { 0.55 };
+        let touch = (0.5 + event.level).clamp(0.6, 1.5);
+        let modes = [Svf::new(low, 3.0), Svf::new(high, 2.1)];
+        Some(Self {
+            modes: [modes; 2],
+            contact: Svf::new((high * 2.0).clamp(1100., 6500.), 1.1),
+            transient: attack * touch * (1.0 + 0.2 * rng.white()),
+            decay: (-3.0 / (seconds * SR)).exp(),
+            pressure,
+            colour: touch * (1.0 + 0.08 * rng.white()),
+            detail,
+        })
+    }
+
+    fn play(&mut self, left: &mut f64, right: &mut f64, stereo: bool, noise: &mut Noise) {
+        let friction = self.contact.run(FilterKind::Band, noise.white());
+        let excitation = (self.transient + self.pressure) * friction;
+        self.transient *= self.decay;
+        for (sample, modes) in [left, right].into_iter().zip(&mut self.modes) {
+            let input = *sample + excitation;
+            let chest = modes[0].run(FilterKind::Band, input);
+            let edge = modes[1].run(FilterKind::Band, input);
+            *sample += self.detail
+                * (excitation + 0.65 * chest + self.colour * 0.5 * edge - 0.38 * *sample);
+            if !stereo {
+                break;
+            }
+        }
+    }
+}
+
+/// Relative strengths at steady pressure. A bow contact point suppresses
+/// selected overtones, a cylindrical reed favours odd modes, and a flute
+/// overblows into the octave. Higher partials enter as pressure builds.
+struct Spectrum {
+    weights: &'static [f64],
+    strength: f64,
+}
+
+impl Spectrum {
+    fn new(i: &Instrument, quality: Quality, level: f64) -> Option<Self> {
+        if quality != Quality::Epic {
+            return None;
+        }
+        let weights: &[f64] = match (i.body, i.wave) {
+            (Body::Bow, Wave::Saw) => &[
+                0.54, 0.32, 0.19, 0.12, 0.095, 0.055, 0.01, 0.04, 0.055, 0.058, 0.048, 0.032,
+            ],
+            (Body::Reed, Wave::Square) if i.duty == 0.5 => {
+                &[0.74, 0.03, 0.36, 0.02, 0.17, 0.025, 0.085, 0.015, 0.04]
+            }
+            (Body::Reed, Wave::Saw | Wave::Square) => {
+                &[0.6, 0.42, 0.32, 0.19, 0.09, 0.12, 0.08, 0.035, 0.04]
+            }
+            (Body::Brass, Wave::Saw | Wave::Triangle) => {
+                &[0.55, 0.42, 0.34, 0.28, 0.22, 0.14, 0.105, 0.08, 0.05, 0.035]
+            }
+            (Body::Air, Wave::Sine | Wave::Triangle) => &[0.83, 0.21, 0.065, 0.03, 0.012],
+            _ => return None,
+        };
+        Some(Self {
+            weights,
+            strength: (0.35 + level).clamp(0.45, 1.25),
+        })
+    }
+
+    fn sample(&self, phase: f64, step: f64, pressure: f64) -> f64 {
+        // sin(nx) = 2 cos(x) sin((n-1)x) - sin((n-2)x).
+        let (mut current, cosine) = (TAU * phase).sin_cos();
+        let mut previous = 0.0;
+        let mut sum = current * self.weights[0];
+        for (index, weight) in self.weights.iter().enumerate().skip(1) {
+            let distance = 0.46 - step * (index + 1) as f64;
+            if distance <= 0.0 {
+                break;
+            }
+            (previous, current) = (current, 2.0 * cosine * current - previous);
+            sum += current * weight * (distance * 20.0).min(1.0) * self.strength * pressure;
+        }
+        sum
+    }
+}
+
 /// Adds one note to `out`, starting at sample `at`.
-fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
+fn voice(i: &Instrument, e: &Event, quality: Quality, out: &mut Audio, at: usize) {
     let gate = if i.wave == Wave::Drum { 0.0 } else { e.gate };
     let len = ((gate + i.tail()) * SR) as usize;
     let end = out.len().min(at.saturating_add(len));
     let start = at.min(end);
     let mut noise = Noise::new(e.seed);
+    let spectrum = Spectrum::new(i, quality, e.level);
+    let mut acoustic = Acoustic::new(i.body, quality, e);
+    let mut contact_noise = Noise::new(e.seed ^ 0xc40b);
     let copies = match i.wave {
         Wave::Sine | Wave::Square | Wave::Saw | Wave::Triangle => i.unison.max(1) as usize,
         _ => 1,
@@ -441,8 +570,8 @@ fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
         })
         .collect();
     let normalize = 1.0 / (copies as f64).sqrt();
-    let mut modes = (i.wave == Wave::Modal).then(|| resonator(i, e.hz));
-    let mut string = (i.wave == Wave::Pluck).then(|| StringLoop::new(i, e.hz, &mut noise));
+    let mut modes = (i.wave == Wave::Modal).then(|| resonator(i, e.hz, quality, e.level));
+    let mut string = (i.wave == Wave::Pluck).then(|| StringLoop::new(i, e.hz, &mut noise, quality));
     let mut hit = (i.wave == Wave::Drum).then(|| drum(i, e));
     let mut filters = [Svf::default(); 2];
     let mut air = Svf::new((e.hz * 2.0).min(9000.0), 3.0);
@@ -481,23 +610,28 @@ fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
             left = hit(t);
             right = left;
         } else {
+            let pressure = 0.35 + 0.65 * (t / i.attack.max(0.025)).min(1.0);
             for (phase, ratio, pan_l, pan_r) in &mut unison {
                 let step = (step * *ratio).min(0.45);
                 *phase += step;
                 let p = *phase + offset;
-                let s = match i.wave {
-                    Wave::Sine => (TAU * p).sin(),
-                    Wave::Square => square(p, step, i.duty),
-                    Wave::Saw => saw(p, step),
-                    Wave::Triangle => triangle(p),
-                    Wave::Noise => noise.white(),
-                    Wave::Pink => noise.pink(),
-                    Wave::Brown => noise.brown(),
-                    Wave::Pluck => string.as_mut().map_or(0.0, StringLoop::next_sample),
-                    Wave::Modal => modes
-                        .as_mut()
-                        .map_or(0.0, |m| m.iter_mut().map(Partial::next_sample).sum()),
-                    Wave::Drum => 0.0,
+                let s = if let Some(source) = &spectrum {
+                    source.sample(p, step, pressure)
+                } else {
+                    match i.wave {
+                        Wave::Sine => (TAU * p).sin(),
+                        Wave::Square => square(p, step, i.duty),
+                        Wave::Saw => saw(p, step),
+                        Wave::Triangle => triangle(p),
+                        Wave::Noise => noise.white(),
+                        Wave::Pink => noise.pink(),
+                        Wave::Brown => noise.brown(),
+                        Wave::Pluck => string.as_mut().map_or(0.0, StringLoop::next_sample),
+                        Wave::Modal => modes
+                            .as_mut()
+                            .map_or(0.0, |m| m.iter_mut().map(Partial::next_sample).sum()),
+                        Wave::Drum => 0.0,
+                    }
                 };
                 if stereo {
                     left += s * *pan_l * normalize * std::f64::consts::SQRT_2;
@@ -509,6 +643,9 @@ fn voice(i: &Instrument, e: &Event, out: &mut Audio, at: usize) {
             if !stereo {
                 right = left;
             }
+        }
+        if let Some(body) = &mut acoustic {
+            body.play(&mut left, &mut right, stereo, &mut contact_noise);
         }
         let mut extra = 0.0;
         if i.sub > 0.0 {
@@ -696,19 +833,34 @@ pub fn render(score: &Score) -> Result<Audio> {
                         voice(
                             &short,
                             &event,
+                            score.quality,
                             &mut bus,
                             ((p.at + n as f64 * step) * SR) as usize,
                         );
                     }
                     continue;
                 }
+                // Spread the pick or hammer attacks inside the written gate.
+                let gate = p.note.beats * spb;
+                let roll = if chord > 1 && score.quality.studio() {
+                    let width: f64 = match i.body {
+                        Body::Guitar => 0.027,
+                        Body::Wood if i.wave == Wave::Pluck => 0.035,
+                        Body::Piano => 0.009,
+                        _ => 0.0,
+                    };
+                    width.min(gate * 0.25) * k as f64 / (chord - 1) as f64 * score.humanize
+                } else {
+                    0.0
+                };
+                let onset = ((p.at + roll) * SR) as usize;
                 let event = Event {
                     hz,
-                    gate: p.note.beats * spb,
+                    gate: gate - roll,
                     level,
                     seed: p.seed | k as u64,
                 };
-                voice(i, &event, &mut bus, (p.at * SR) as usize);
+                voice(i, &event, score.quality, &mut bus, onset);
                 if i.layer > 0.0 {
                     let above = Event {
                         hz: (hz * 2f64.powf(i.interval / 12.0)).clamp(10.0, SR * 0.45),
@@ -716,7 +868,7 @@ pub fn render(score: &Score) -> Result<Audio> {
                         seed: event.seed ^ 0x9e37,
                         ..event
                     };
-                    voice(i, &above, &mut bus, (p.at * SR) as usize);
+                    voice(i, &above, score.quality, &mut bus, onset);
                 }
             }
         }

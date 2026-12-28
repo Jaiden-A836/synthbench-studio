@@ -1,7 +1,7 @@
 //! The instrument library. Scores can name these, e.g. `"instrument": "piano"`,
 //! and reshape any of them with modifiers, e.g. `"dark.wide.piano"`.
 
-use crate::score::{Drum, Filter, Instrument, Wave};
+use crate::score::{Body, Drum, Filter, Instrument, Wave};
 use crate::spec;
 
 /// Family, name and sound. See [`crate::spec`] for the format.
@@ -404,8 +404,26 @@ fn modify(i: &mut Instrument, changes: &str) {
 pub fn find(name: &str) -> Option<Instrument> {
     let mut parts = name.split('.').rev();
     let base = parts.next()?;
-    let (_, _, text) = entries().find(|(_, n, _)| *n == base)?;
+    let (family, _, text) = entries().find(|(_, n, _)| *n == base)?;
     let mut instrument = from_spec(text, &mut || 0.5);
+    instrument.body = match (family, instrument.wave) {
+        ("keys", Wave::Modal) if instrument.material == crate::score::Material::Piano => {
+            Body::Piano
+        }
+        ("guitar", Wave::Pluck) => Body::Guitar,
+        ("bass", Wave::Pluck) => Body::Bass,
+        ("strings", Wave::Saw) if base != "synth_strings" => Body::Bow,
+        ("brass", _) if base != "synth_brass" => Body::Brass,
+        ("woodwind" | "world", Wave::Square) | ("woodwind", Wave::Saw) => Body::Reed,
+        ("woodwind", _) => Body::Air,
+        ("world" | "strings" | "keys", Wave::Pluck) | ("mallet", Wave::Modal) => Body::Wood,
+        ("world", Wave::Saw) | ("bass", Wave::Saw)
+            if matches!(base, "erhu" | "morin_khuur" | "bowed_bass") =>
+        {
+            Body::Bow
+        }
+        _ => Body::None,
+    };
     // The nearest modifier applies first.
     for part in parts {
         let (_, changes) = MODIFIERS.iter().find(|(m, _)| *m == part)?;

@@ -94,77 +94,118 @@ struct Section {
     energy: f64,
 }
 
-type Plan = &'static [(char, f64)];
+/// Each letter recalls an idea. S is a solo, R trades phrases, X strips
+/// down to rhythm, D builds, I and O frame the theme. Weights set duration.
+type Plan = &'static [(char, f64, u32)];
 
-/// Orders of verses (A), choruses (B), bridges (C) and builds (D).
 const FORMS: &[Plan] = &[
     &[
-        ('A', 0.6),
-        ('B', 0.95),
-        ('A', 0.7),
-        ('B', 1.0),
-        ('C', 0.45),
-        ('B', 1.0),
+        ('B', 1., 2),
+        ('A', 0.65, 2),
+        ('B', 0.95, 2),
+        ('X', 0.72, 1),
+        ('B', 1., 1),
+    ],
+    &[('A', 0.85, 2), ('A', 0.7, 2), ('C', 0.4, 2), ('S', 0.3, 2)],
+    &[
+        ('A', 0.65, 2),
+        ('R', 0.75, 2),
+        ('A', 0.85, 2),
+        ('C', 0.6, 1),
+        ('A', 0.9, 1),
+    ],
+    &[('S', 0.45, 1), ('A', 0.6, 2), ('D', 0.8, 1), ('B', 1., 4)],
+    &[
+        ('A', 0.85, 2),
+        ('C', 0.65, 2),
+        ('E', 0.8, 2),
+        ('F', 0.95, 2),
+    ],
+    &[('B', 1., 3), ('S', 0.4, 1), ('B', 1., 3), ('S', 0.65, 1)],
+    &[
+        ('I', 0.3, 1),
+        ('A', 0.7, 2),
+        ('B', 1., 2),
+        ('C', 0.55, 1),
+        ('A', 0.7, 1),
+        ('O', 0.3, 1),
+    ],
+    &[('X', 0.85, 1), ('A', 0.8, 3), ('X', 0.85, 1), ('R', 0.9, 3)],
+    &[('R', 0.75, 2), ('B', 0.95, 2), ('R', 0.75, 2), ('B', 1., 2)],
+    &[
+        ('A', 0.65, 3),
+        ('B', 0.95, 3),
+        ('C', 0.6, 2),
+        ('A', 0.75, 3),
+        ('B', 1., 3),
     ],
     &[
-        ('A', 0.65),
-        ('A', 0.75),
-        ('B', 0.9),
-        ('A', 0.85),
-        ('C', 0.5),
-        ('A', 1.0),
+        ('I', 0.35, 1),
+        ('D', 0.75, 2),
+        ('B', 1., 3),
+        ('X', 0.65, 1),
+        ('B', 1., 1),
     ],
+    &[('B', 0.95, 2), ('C', 0.5, 2), ('A', 0.75, 2), ('B', 1., 2)],
     &[
-        ('A', 0.55),
-        ('D', 0.75),
-        ('B', 1.0),
-        ('C', 0.45),
-        ('D', 0.8),
-        ('B', 1.0),
-    ],
-    &[
-        ('B', 0.95),
-        ('A', 0.65),
-        ('B', 1.0),
-        ('A', 0.75),
-        ('D', 0.6),
-        ('B', 1.0),
-    ],
-    &[
-        ('A', 0.5),
-        ('B', 0.7),
-        ('C', 0.6),
-        ('D', 0.85),
-        ('B', 1.0),
-        ('A', 0.55),
+        ('A', 0.72, 2),
+        ('S', 0.5, 1),
+        ('R', 0.75, 2),
+        ('A', 0.8, 2),
+        ('X', 0.8, 1),
     ],
 ];
 
 fn form(bars: u32, plan: Plan) -> Vec<Section> {
-    let part = |letter, bars, energy| Section {
-        letter,
-        bars,
-        energy,
-    };
-    if bars <= 4 {
-        return vec![part('A', bars, 0.8)];
+    // Allocate whole phrases when possible, keeping every section and
+    // putting any odd bars in the final phrase.
+    let count = plan.len().min(bars as usize);
+    if count == 0 {
+        return Vec::new();
     }
-    if bars <= 12 {
-        let first = bars / 2;
-        return vec![part('A', first, 0.7), part('B', bars - first, 0.95)];
-    }
-    let edge = if bars >= 24 { 4 } else { 2 };
-    let mut sections = vec![part('I', edge, 0.3)];
-    let mut left = bars - 2 * edge;
-    for &(letter, energy) in plan.iter().cycle() {
-        if left == 0 {
-            break;
+    let unit = [4, 2, 1]
+        .into_iter()
+        .find(|n| bars / n >= count as u32)
+        .unwrap_or(1);
+    let parts = &plan[..count];
+    let weight: u32 = parts.iter().map(|p| p.2).sum();
+    let mut remaining = bars;
+    let mut sections = Vec::new();
+    for (index, &(letter, energy, share)) in parts.iter().enumerate() {
+        let left = (count - index - 1) as u32;
+        let length = if left == 0 {
+            remaining
+        } else {
+            let units = (bars / unit * share + weight / 2) / weight;
+            units.clamp(1, remaining / unit - left) * unit
+        };
+        // Long passages get a contrasting middle phrase.
+        if length >= 16 {
+            let edge = (length / 12).max(1) * 4;
+            sections.push(Section {
+                letter,
+                bars: edge,
+                energy,
+            });
+            sections.push(Section {
+                letter: if letter == 'R' { 'C' } else { 'R' },
+                bars: length - 2 * edge,
+                energy: 0.7,
+            });
+            sections.push(Section {
+                letter,
+                bars: edge,
+                energy,
+            });
+        } else {
+            sections.push(Section {
+                letter,
+                bars: length,
+                energy,
+            });
         }
-        let length = if left < 12 { left } else { 8 };
-        sections.push(part(letter, length, energy));
-        left -= length;
+        remaining -= length;
     }
-    sections.push(part('O', edge, 0.3));
     sections
 }
 
@@ -758,7 +799,13 @@ pub fn compose(options: &Options, seed: &str) -> Score {
     let chord_voice = choose(&options.chords, p.list("chords"));
     let bass_voice = choose(&options.bass, under.list("bass"));
     let arp_voice = choose(&None, p.list("arp"));
-    let counter_voice = choose(&None, p.list("chords"));
+    let mut answers = p.list("lead");
+    answers.retain(|name| shaded(name, &mood) != lead_voice);
+    let counter_voice = if answers.is_empty() {
+        arp_voice.clone()
+    } else {
+        choose(&None, answers)
+    };
     // A hard-driving mood pushes the melody harder too.
     if mood.drive > 1.5 {
         lead_voice.drive = (lead_voice.drive * mood.drive.sqrt()).min(20.0);
@@ -794,9 +841,10 @@ pub fn compose(options: &Options, seed: &str) -> Score {
     let use_arp = drifting || rng.f64() < 0.7;
     let use_counter = rng.f64() < 0.3 + 0.5 * intensity;
     let total = sections.len();
+    let mut reply = Line::default();
     for (number, section) in sections.iter().enumerate() {
         let letter = match section.letter {
-            'I' | 'O' => plan[0].0,
+            'I' | 'O' | 'R' | 'S' => 'A',
             other => other,
         };
         let idea = ideas.entry(letter).or_insert_with(|| {
@@ -839,7 +887,8 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             .map(|b| idea.chords[b % idea.chords.len()])
             .collect();
         let last_section = number + 1 == total;
-        if last_section {
+        let resolve = last_section && (total == 1 || !matches!(section.letter, 'X' | 'R'));
+        if resolve {
             // The piece comes home.
             if let Some(end) = chords.last_mut() {
                 *end = 0;
@@ -849,10 +898,19 @@ pub fn compose(options: &Options, seed: &str) -> Score {
         let level = (0.55 + 0.45 * energy) * mood.velocity;
         let length = f64::from(section.bars) * beats;
 
-        let quiet_edge = section.letter == 'I' && total > 2;
+        let quiet_edge = section.letter == 'I' && total > 1;
+        let solo = section.letter == 'S';
+        let rhythm = section.letter == 'X' && total > 1;
+        let trading = section.letter == 'R' && options.lead.is_none();
+        let turn = if section.bars == 1 {
+            beats / 2.0
+        } else {
+            beats
+        };
         // A build section holds the melody back.
         let building = section.letter == 'D';
-        if quiet_edge || building && rng.f64() < 0.5 {
+        if quiet_edge || rhythm || building && rng.f64() < 0.5 {
+            reply.rest(length);
             lead.rest(length);
         } else {
             let octave = 4 + mood.register + i32::from(letter == 'B' && style.group() != "jazz");
@@ -861,16 +919,26 @@ pub fn compose(options: &Options, seed: &str) -> Score {
                 chords: &chords,
                 motif: &idea.motif,
                 octave: octave.clamp(3, 6),
-                final_tonic: last_section,
+                final_tonic: resolve,
                 beats,
                 scale,
             };
             let mut line_rng = fastrand::Rng::with_seed(idea.melody_seed);
-            for (note, length) in melody(&mut line_rng, &tune) {
+            let mut elapsed = 0.0;
+            for (note, duration) in melody(&mut line_rng, &tune) {
+                let answering = trading && (elapsed / turn) as usize % 2 == 1;
+                let (active, silent) = if answering {
+                    (&mut reply, &mut lead)
+                } else {
+                    (&mut lead, &mut reply)
+                };
+                silent.rest(duration);
+                let accent = if elapsed % beats == 0.0 { 1.0 } else { 0.86 };
                 match note {
-                    Some(n) => lead.note(&note_name(n), length, level * 0.95),
-                    None => lead.rest(length),
+                    Some(n) => active.note(&note_name(n), duration, level * accent),
+                    None => active.rest(duration),
                 }
+                elapsed += duration;
             }
         }
 
@@ -881,7 +949,7 @@ pub fn compose(options: &Options, seed: &str) -> Score {
                 size
             };
             voicing = voice_lead(&key.chord(chord, size, 3), &voicing, 57);
-            let final_bar = last_section && index + 1 == chords.len();
+            let final_bar = resolve && index + 1 == chords.len();
             let resting = final_bar || energy < 0.5;
             let bar = Bar {
                 beats,
@@ -890,7 +958,9 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             };
             let comping = if resting { "sustain" } else { &idea.comp };
             // Distorted guitars play power chords low in their range.
-            if power {
+            if solo || rhythm && options.drums && !drifting {
+                harmony.rest(beats);
+            } else if power {
                 let mut low = key.midi(chord, 2);
                 if low > 47 {
                     low -= 12;
@@ -912,14 +982,14 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             };
             let root = low(chord);
             let next = chords.get(index + 1).map_or(root, |&c| low(c));
-            if quiet_edge {
+            if quiet_edge || solo {
                 bass.rest(beats);
             } else {
                 let shape = if resting { "long" } else { &idea.bass };
                 bass_bar(&mut bass, shape, root, next, &Bar { level, ..bar });
             }
 
-            if use_arp && energy >= 0.9 || drifting && energy >= 0.5 && use_arp {
+            if !solo && !rhythm && use_arp && (energy >= 0.9 || drifting && energy >= 0.5) {
                 let tones = key.chord(chord, 3, 5);
                 let step = if drifting { 1.0 } else { 0.5 };
                 let order: &[usize] =
@@ -937,21 +1007,23 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             }
 
             // A slow line of chord tones answering the melody.
-            if use_counter && energy >= 0.85 && !power {
+            if !solo && !rhythm && !trading && use_counter && energy >= 0.85 && !power {
                 let tone = key.chord(chord, 3, 4)[rng.usize(1..3)];
                 counter.note(&note_name(tone), beats, level * 0.6);
             } else {
                 counter.rest(beats);
             }
 
-            let playing = options.drums && !drifting && (energy >= 0.5 || building);
+            let playing =
+                options.drums && !drifting && !solo && (energy >= 0.5 || building || rhythm);
             if !playing {
                 drums.iter_mut().for_each(|line| line.rest(beats));
                 crash.rest(beats);
                 toms.rest(beats);
                 continue;
             }
-            let fill = index + 1 == chords.len() && !last_section && beats >= 4.0;
+            let fill =
+                index + 1 == chords.len() && !last_section && beats >= 4.0 && rng.f64() < 0.55;
             let mut patterns = beat.map(str::to_owned);
             if follow && idea.bass == "riff" && !resting {
                 patterns[0] = idea
@@ -1019,6 +1091,7 @@ pub fn compose(options: &Options, seed: &str) -> Score {
         harmony.track(chord_voice, if power { 0.45 } else { 0.34 }, -0.22),
         bass.track(bass_voice, 0.6, 0.0),
         arp.track(arp_voice, 0.22, 0.45),
+        reply.track(counter_voice.clone(), 0.56, -0.28),
         counter.track(counter_voice, 0.2, -0.45),
         kick.track(drum(kit[0]), punch + 0.3, 0.0),
         snare.track(drum(kit[1]), punch * 0.7, 0.05),
@@ -1047,5 +1120,31 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             damp: (1.0 - 0.6 * mood.brightness).clamp(0.2, 0.8),
         }),
         ..Score::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrangements_fit_short_and_odd_lengths() {
+        for &plan in FORMS {
+            for bars in 1..=128 {
+                let sections = form(bars, plan);
+                assert_eq!(sections.iter().map(|s| s.bars).sum::<u32>(), bars);
+                assert!(sections.iter().all(|s| s.bars > 0));
+            }
+        }
+    }
+
+    #[test]
+    fn default_length_has_distinct_openings_and_endings() {
+        let mut shapes = std::collections::HashSet::new();
+        for &plan in FORMS {
+            let parts = form(16, plan);
+            shapes.insert((parts[0].letter, parts.last().unwrap().letter));
+        }
+        assert!(shapes.len() >= 8);
     }
 }

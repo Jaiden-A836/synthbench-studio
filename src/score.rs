@@ -156,11 +156,18 @@ named! {
     Vowel: None "none", A "a", E "e", I "i", O "o", U "u"
 }
 
+named! {
+    /// Acoustic resonance and articulation profile for studio renders.
+    Body: None "none", Bow "bow", Reed "reed", Air "air", Brass "brass",
+    Guitar "guitar", Bass "bass", Piano "piano", Wood "wood"
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Instrument {
     pub wave: Wave,
     pub material: Material,
+    pub body: Body,
     pub drum: Drum,
     /// Number of detuned copies of the oscillator, 1 to 7, spread by `detune`.
     pub unison: u32,
@@ -225,6 +232,7 @@ impl Default for Instrument {
         Self {
             wave: Wave::Sine,
             material: Material::Piano,
+            body: Body::None,
             drum: Drum::Kick,
             unison: 1,
             spread: 0.5,
