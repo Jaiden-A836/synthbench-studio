@@ -64,6 +64,23 @@ Without `--seed` a new one is chosen and printed. `-o`, `--dir`, `--save-score`,
 
 Descriptions are matched by keyword, not by a language model. Words it does not know are ignored, and it prints what it understood.
 
+## Interchangeable loops
+
+In the studio, generate or select a take, choose the number of clips next to **Export loop set**, then press the button. The studio writes 2–32 numbered stereo WAVs to a fresh folder in the export directory.
+
+```sh
+synthbench-studio music lofi --bars 4 --bpm 100 --seed night --loop-set 6
+synthbench-studio ambience rain --with night --seconds 15 --loop-set 4
+synthbench-studio sfx coin --seed gold --loop-set 3
+synthbench-studio render examples/theme.json --loop-set 4
+```
+
+Queue any member of the same set at the exact end of the current file, including a repeat. Use gapless playback with no added fades, silence or overlap. Each file has the same frame count and shares the sound around the cut. Random selection happens in the playback engine.
+
+Generated music keeps its tempo and key, starts in the groove and leads the bass back to the opening chord. Parts and accents change across the set. Ambience keeps the requested duration and varies the textures. Effects keep the strike and release timing with changes in pitch and detail. Edited scores use the written duration less any `loop_fade`. Delays and room tails wrap into the next cycle.
+
+Use `--dir` for the parent folder. Single-file output, score saving, preview playback and the separate SFX batch option (`--count`) are exclusive with `--loop-set`.
+
 ## How it works
 
 - **Sound effects** layer transient, body and tail. Each kind has several designs; the seed picks and varies one.
