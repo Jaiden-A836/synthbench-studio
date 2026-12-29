@@ -2,16 +2,15 @@
 
 <!-- Rendered from task.json. Change it with `dotfiles ai task`, not by editing this file. -->
 
-Status: active · started 2026-12-28 20:01 · updated 2026-12-28 23:57
+Status: done · started 2026-12-28 20:01 · updated 2026-12-28 23:57
 
 ## Steps
 
-1. [ ] Improve transient definition and body across generated effects
+1. [x] Improve transient definition and body across generated effects
 
 ## Handoff
 
-- Done: 0 of 1 steps.
-- Next: step 1, Improve transient definition and body across generated effects
+- Done: 1 of 1 steps.
 
 ## Log
 
