@@ -1,6 +1,7 @@
 use clap::ValueEnum;
 use synthbench_studio::music::{self, Options, Style};
 use synthbench_studio::request::{from_description, random_seed, Request};
+use synthbench_studio::score::Wave;
 use synthbench_studio::Quality;
 use synthbench_studio::{
     ambience, instruments, loudness, sfx, synth, wav, Audio, Drum, Mood, Score,
@@ -42,6 +43,54 @@ fn every_effect_renders_and_repeats() {
             "{}",
             kind.name()
         );
+    }
+}
+
+#[test]
+fn gunshots_keep_their_body_in_mono_and_their_reflections_in_stereo() {
+    use sfx::Kind::*;
+    let rate = synth::RATE as usize;
+    for kind in [Pistol, Rifle, Shotgun, Sniper, Machinegun, Cannon] {
+        let score = sfx::generate(kind, Mood::Neutral, "steel");
+        let audio = check(&score);
+        let rms = |start: usize, end: usize, sign: f32| {
+            let range = rate * start / 1000..rate * end / 1000;
+            let count = range.len();
+            let squares = audio.left[range.clone()]
+                .iter()
+                .zip(&audio.right[range])
+                .map(|(l, r)| ((l + sign * r) * 0.5).powi(2))
+                .sum::<f32>();
+            (squares / count as f32).sqrt()
+        };
+        // A single peak can mask a thin report. Check the body after the crack
+        // and the early room response well before the long reverb tail.
+        assert!(rms(0, 10, 1.) > 0.16, "{} attack", kind.name());
+        assert!(rms(12, 80, 1.) > 0.09, "{} body", kind.name());
+        assert!(rms(22, 100, -1.) > 0.003, "{} stereo", kind.name());
+    }
+}
+
+#[test]
+fn burst_layers_share_a_firing_schedule() {
+    let score = sfx::generate(sfx::Kind::Machinegun, Mood::Neutral, "steel");
+    let shots: Vec<_> = score
+        .tracks
+        .iter()
+        .filter(|t| t.instrument.drum == Drum::Boom && t.instrument.wave == Wave::Drum)
+        .collect();
+    assert!((8..=12).contains(&shots.len()));
+    for shot in shots {
+        let aligned = score
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.instrument.wave == Wave::Noise
+                    && t.start <= shot.start
+                    && shot.start - t.start < 0.008
+            })
+            .count();
+        assert_eq!(aligned, 2);
     }
 }
 
