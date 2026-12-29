@@ -1,0 +1,58 @@
+{
+ "slug": "next",
+ "title": "NEXT",
+ "goal": "NEXT:\nI want you to add an option to these of where you can output a set of loops/loop generation/ if I have a audio/music/amebince/etc for a product and I want it to wstich and be random then I have to ensure that no matter where the loop is placed it will always sound jsut right as if it's continouse, kinda hard to epxlain. I want you to add capabilties like that",
+ "status": "done",
+ "created": 1798525421.1238568,
+ "source": "prompt",
+ "next_id": 4,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Render deterministic variations with a shared seamless join and exact cycle length",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "has": "src/loops.rs:fn render_set"
+   },
+   "result": "pass"
+  },
+  {
+   "id": 2,
+   "text": "Export numbered loop sets from the CLI and studio for every score type",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "has": "src/gui/mod.rs:Export loop set"
+   },
+   "result": "pass"
+  },
+  {
+   "id": 3,
+   "text": "Verify every ordered join, WAV timing and studio export",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "tests/loops.rs"
+    ],
+    "run": "cargo test --test loops"
+   },
+   "result": "pass"
+  }
+ ],
+ "notes": [],
+ "log": [
+  {
+   "at": 1798559839.0817752,
+   "text": "step 1 done (checks pass); step 2 done (checks pass)"
+  },
+  {
+   "at": 1798559979.371089,
+   "text": "step 3 done (checks pass); all steps done"
+  }
+ ],
+ "touched": [],
+ "start_head": "53fb5aed5f22033862bdbd40500ab4ceb7bb9239",
+ "updated": 1798559979.371275
+}
