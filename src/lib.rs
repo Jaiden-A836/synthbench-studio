@@ -64,6 +64,7 @@ mod dsp;
 mod fx;
 pub mod gui;
 pub mod instruments;
+pub mod loops;
 pub mod mood;
 pub mod music;
 pub mod player;

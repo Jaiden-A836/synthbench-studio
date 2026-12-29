@@ -351,7 +351,7 @@ fn make_loop(audio: &mut Audio, seconds: f64) {
 }
 
 /// Adds the shared effects, then sets the final level.
-pub fn master(score: &Score, audio: &mut Audio, send: &Audio) {
+pub fn master(score: &Score, audio: &mut Audio, send: &Audio, cycle: Option<&crate::loops::Cycle>) {
     if let Some(e) = &score.echo {
         echo(e, score.bpm, audio);
     }
@@ -367,11 +367,18 @@ pub fn master(score: &Score, audio: &mut Audio, send: &Audio) {
     quality::polish(score.quality, audio);
     block_dc(&mut audio.left);
     block_dc(&mut audio.right);
-    make_loop(audio, score.loop_fade);
+    if let Some(cycle) = cycle {
+        cycle.wrap(audio);
+    } else {
+        make_loop(audio, score.loop_fade);
+    }
 
     let top = peak(audio);
     if top <= 1e-6 {
         scale(audio, 0.0);
+        if let Some(cycle) = cycle {
+            cycle.trim(audio);
+        }
         return;
     }
     let ceiling = score.peak as f32;
@@ -394,8 +401,11 @@ pub fn master(score: &Score, audio: &mut Audio, send: &Audio) {
             }
         }
     }
+    if let Some(cycle) = cycle {
+        cycle.trim(audio);
+    }
     quality::degrade(score.quality, audio);
-    if score.loop_fade == 0.0 {
+    if cycle.is_none() && score.loop_fade == 0.0 {
         let fade = (RATE / 100) as usize;
         for channel in [&mut audio.left, &mut audio.right] {
             let n = channel.len();

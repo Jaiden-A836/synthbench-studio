@@ -63,24 +63,31 @@ struct Filter {
 struct Take {
     score: Score,
     seed: Option<String>,
+    request: Option<Request>,
     audio: Arc<Audio>,
     peaks: Vec<[(f32, f32); 2]>,
     picture: egui::ColorImage,
     loudness: Option<f64>,
 }
 
-type Job = Result<Box<Take>>;
+enum Finished {
+    Sound(Box<Take>),
+    Loops(PathBuf),
+}
 
-fn make(score: Score, seed: Option<String>) -> Job {
+type Job = Result<Finished>;
+
+fn make(score: Score, seed: Option<String>, request: Option<Request>) -> Job {
     let audio = synth::render(&score)?;
-    Ok(Box::new(Take {
+    Ok(Finished::Sound(Box::new(Take {
         peaks: view::peaks(&audio, 900),
         picture: view::spectrogram(&audio),
         loudness: crate::fx::loudness(&audio),
         audio: Arc::new(audio),
         score,
         seed,
-    }))
+        request,
+    })))
 }
 
 pub struct Studio {
@@ -113,6 +120,7 @@ pub struct Studio {
     show_code: bool,
     loop_playback: bool,
     auto_play: bool,
+    loop_count: u32,
     status: String,
     takes: Vec<Take>,
     current: usize,
@@ -154,6 +162,7 @@ impl Studio {
             show_code: false,
             loop_playback: false,
             auto_play: true,
+            loop_count: 4,
             status: "Pick a mode and press Generate.".to_owned(),
             takes: Vec::new(),
             current: 0,
@@ -223,7 +232,7 @@ impl Studio {
         self.spawn(ctx, move || {
             let mut score = request.score(&seed);
             score.quality = quality;
-            make(score, Some(seed))
+            make(score, Some(seed), Some(request))
         });
     }
 
@@ -255,7 +264,10 @@ impl Studio {
         };
         self.pending = None;
         match job {
-            Ok(take) => {
+            Ok(Finished::Loops(path)) => {
+                self.status = format!("Saved loop set to {}", path.display());
+            }
+            Ok(Finished::Sound(take)) => {
                 self.code = take.score.to_json().unwrap_or_default();
                 self.status = format!("Made {}", take.score.name);
                 self.loop_playback = take.score.loop_fade > 0.0;
@@ -302,6 +314,21 @@ impl Studio {
             Some(player) if player.position().is_some() => player.stop(),
             _ => self.play(0.0),
         }
+    }
+
+    fn export_loops(&mut self, ctx: &egui::Context) {
+        let Some(take) = self.take() else { return };
+        let score = take.score.clone();
+        let source = take.request.clone().zip(take.seed.clone());
+        let dir = self.export_dir.clone();
+        let count = self.loop_count;
+        self.spawn(ctx, move || {
+            let source = source
+                .as_ref()
+                .map(|(request, seed)| (request, seed.as_str()));
+            crate::loops::export(&dir, &score, count, source).map(Finished::Loops)
+        });
+        self.status = format!("Exporting {count} loops…");
     }
 
     fn export(&mut self) {
@@ -602,8 +629,20 @@ impl Studio {
                 self.export();
             }
             ui.separator();
-            ui.label(RichText::new(&self.status).weak());
+            let ready = has && !self.is_busy();
+            ui.add_enabled(
+                ready,
+                egui::Slider::new(&mut self.loop_count, 2..=32).text("clips"),
+            );
+            if ui
+                .add_enabled(ready, egui::Button::new("Export loop set"))
+                .on_hover_text("Play full clips back to back in any order, including repeats.")
+                .clicked()
+            {
+                self.export_loops(ui.ctx());
+            }
         });
+        ui.label(RichText::new(&self.status).weak());
     }
 
     fn history(&mut self, ui: &mut egui::Ui) {
@@ -719,7 +758,7 @@ impl Studio {
             match Score::from_json(&self.code) {
                 Ok(score) => {
                     let ctx = ui.ctx().clone();
-                    self.spawn(&ctx, move || make(score, None));
+                    self.spawn(&ctx, move || make(score, None, None));
                 }
                 Err(e) => self.status = format!("Error: {e:#}"),
             }

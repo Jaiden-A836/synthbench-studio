@@ -11,7 +11,7 @@ use synthbench_studio::player::Player;
 use synthbench_studio::request::{from_description, random_seed, Request};
 use synthbench_studio::score::MAX_SECONDS;
 use synthbench_studio::Quality;
-use synthbench_studio::{ambience, gui, instruments, sfx, synth, wav, Mood, Score};
+use synthbench_studio::{ambience, gui, instruments, loops, sfx, synth, wav, Mood, Score};
 
 /// Generate sound effects, music and ambience from code. Without a command,
 /// opens the studio window.
@@ -44,6 +44,9 @@ struct Output {
     /// How polished it sounds [default: epic, or what a score says]
     #[arg(long, short = 'q', global = true)]
     quality: Option<Quality>,
+    /// Write 2–32 interchangeable WAV loops in a new folder under --dir
+    #[arg(long, global = true, value_parser = clap::value_parser!(u32).range(2..=32), conflicts_with_all = ["out", "save_score", "play"])]
+    loop_set: Option<u32>,
 }
 
 #[derive(Args)]
@@ -65,7 +68,7 @@ enum Command {
         #[command(flatten)]
         common: Common,
         /// Number of variations to write
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100), conflicts_with_all = ["out", "save_score"])]
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100), conflicts_with_all = ["out", "save_score", "loop_set"])]
         count: u32,
     },
     /// Piece of music
@@ -167,12 +170,17 @@ fn open_output(path: &Path, force: bool) -> Result<std::fs::File> {
     })
 }
 
-fn produce(score: &Score, output: &Output) -> Result<()> {
+fn produce(score: &Score, output: &Output, source: Option<(&Request, &str)>) -> Result<()> {
     let mut score = score.clone();
     if let Some(quality) = output.quality {
         score.quality = quality;
     }
     let score = &score;
+    if let Some(count) = output.loop_set {
+        let path = loops::export(&output.dir, score, count, source)?;
+        println!("Wrote {count} loops to {}", path.display());
+        return Ok(());
+    }
     let audio = synth::render(score)?;
     if let Some(path) = &output.save_score {
         open_output(path, output.force)?
@@ -208,11 +216,20 @@ fn produce(score: &Score, output: &Output) -> Result<()> {
 fn make(request: &Request, seed: Option<String>, output: &Output) -> Result<()> {
     let seed = seed.unwrap_or_else(random_seed);
     println!("Seed {seed}");
-    produce(&request.score(&seed), output)
+    produce(&request.score(&seed), output, Some((request, &seed)))
 }
 
 fn main() -> Result<()> {
     let Cli { command, output } = Cli::parse();
+    if output.loop_set.is_some() {
+        ensure!(
+            !matches!(
+                command,
+                None | Some(Command::Gui | Command::Instruments | Command::List)
+            ),
+            "--loop-set requires a sound or score"
+        );
+    }
     match command.unwrap_or(Command::Gui) {
         Command::Gui => gui::run(output.dir),
         Command::Sfx {
@@ -232,7 +249,7 @@ fn main() -> Result<()> {
             for i in 1..=count {
                 let mut score = request.score(&format!("{seed}-{i}"));
                 score.name = format!("{}-{i}", kind.name());
-                produce(&score, &output)?;
+                produce(&score, &output, None)?;
             }
             Ok(())
         }
@@ -294,7 +311,7 @@ fn main() -> Result<()> {
             println!("Understood: {heard}");
             make(&request, seed, &output)
         }
-        Command::Render { score } => produce(&read_score(&score)?, &output),
+        Command::Render { score } => produce(&read_score(&score)?, &output, None),
         Command::Instruments => {
             list_instruments();
             Ok(())

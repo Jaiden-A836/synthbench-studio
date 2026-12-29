@@ -30,9 +30,13 @@ pub enum Request {
 
 impl Request {
     pub fn score(&self, seed: &str) -> Score {
+        self.arrange(seed, false)
+    }
+
+    pub(crate) fn arrange(&self, seed: &str, cyclic: bool) -> Score {
         match self {
             Self::Sfx { kind, mood } => sfx::generate(*kind, *mood, seed),
-            Self::Music(options) => music::compose(options, seed),
+            Self::Music(options) => music::arrange(options, seed, cyclic),
             Self::Ambience {
                 kind,
                 mood,
@@ -41,7 +45,7 @@ impl Request {
                 with,
             } => {
                 let kinds: Vec<_> = std::iter::once(*kind).chain(with.iter().copied()).collect();
-                ambience::mix(&kinds, *mood, seed, *seconds, *looped)
+                ambience::mix(&kinds, *mood, seed, *seconds, cyclic || *looped)
             }
         }
     }

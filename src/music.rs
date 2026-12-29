@@ -744,6 +744,10 @@ struct Idea {
 }
 
 pub fn compose(options: &Options, seed: &str) -> Score {
+    arrange(options, seed, false)
+}
+
+pub(crate) fn arrange(options: &Options, seed: &str, cyclic: bool) -> Score {
     let style = options.style;
     let mut rng = fastrand::Rng::with_seed(seed_from(seed) ^ seed_from(style.name()));
     let p = Palette::new(style);
@@ -835,7 +839,18 @@ pub fn compose(options: &Options, seed: &str) -> Score {
 
     let mut ideas: HashMap<char, Idea> = HashMap::new();
     let plan = *pick(&mut rng, FORMS);
-    let sections = form(options.bars, plan);
+    let mut sections = form(options.bars, plan);
+    // The last bar leads back into the opening groove. Keep contrasts inside
+    // the cycle and leave one-time intros and held endings to full songs.
+    if cyclic {
+        let last = sections.len().saturating_sub(1);
+        for (index, section) in sections.iter_mut().enumerate() {
+            if index == 0 || index == last {
+                section.letter = 'A';
+                section.energy = 0.8;
+            }
+        }
+    }
     let mut voicing = key.chord(0, size, 3);
     let drifting = beat[0].is_empty();
     let use_arp = drifting || rng.f64() < 0.7;
@@ -887,7 +902,8 @@ pub fn compose(options: &Options, seed: &str) -> Score {
             .map(|b| idea.chords[b % idea.chords.len()])
             .collect();
         let last_section = number + 1 == total;
-        let resolve = last_section && (total == 1 || !matches!(section.letter, 'X' | 'R'));
+        let resolve =
+            !cyclic && last_section && (total == 1 || !matches!(section.letter, 'X' | 'R'));
         if resolve {
             // The piece comes home.
             if let Some(end) = chords.last_mut() {
@@ -981,7 +997,11 @@ pub fn compose(options: &Options, seed: &str) -> Score {
                 }
             };
             let root = low(chord);
-            let next = chords.get(index + 1).map_or(root, |&c| low(c));
+            let next = if cyclic && last_section && index + 1 == chords.len() {
+                low(chords[0])
+            } else {
+                chords.get(index + 1).map_or(root, |&c| low(c))
+            };
             if quiet_edge || solo {
                 bass.rest(beats);
             } else {

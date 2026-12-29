@@ -781,9 +781,16 @@ fn schedule<'a>(score: &Score, parsed: &'a [Vec<Note>]) -> Vec<Vec<Placed<'a>>> 
 
 /// Renders the whole score, with its effects and loudness.
 pub fn render(score: &Score) -> Result<Audio> {
+    render_take(score, None)
+}
+
+pub(crate) fn render_take(score: &Score, cycle: Option<&crate::loops::Cycle>) -> Result<Audio> {
     let prepared = quality::prepare(score);
     let score = prepared.as_ref();
-    let parsed = score.parse()?;
+    let mut parsed = score.parse()?;
+    if let Some(cycle) = cycle {
+        cycle.vary(&mut parsed);
+    }
     let spb = 60.0 / score.bpm;
     let placed = schedule(score, &parsed);
     let mut length = 0.0f64;
@@ -805,7 +812,7 @@ pub fn render(score: &Score) -> Result<Audio> {
     let mut dry = Audio::silence(samples);
     let mut send = Audio::silence(if score.reverb.is_some() { samples } else { 0 });
     let mut bus = Audio::silence(samples);
-    for (track, notes) in score.tracks.iter().zip(&placed) {
+    for (part, (track, notes)) in score.tracks.iter().zip(&placed).enumerate() {
         if notes.is_empty() {
             continue;
         }
@@ -885,6 +892,9 @@ pub fn render(score: &Score) -> Result<Audio> {
         let pitches: Vec<f64> = notes.iter().flat_map(|p| p.note.pitches.clone()).collect();
         let middle = pitches.iter().sum::<f64>() / pitches.len().max(1) as f64;
         quality::mix_track(score.quality, &track.instrument, middle, &mut bus);
+        if let Some(cycle) = cycle {
+            cycle.shape(&mut bus, part);
+        }
         // Balance control with equal power; center leaves both sides alone.
         let angle = (track.pan + 1.0) * FRAC_PI_4;
         let scale = track.gain * std::f64::consts::FRAC_1_SQRT_2;
@@ -913,6 +923,6 @@ pub fn render(score: &Score) -> Result<Audio> {
             }
         }
     }
-    fx::master(score, &mut dry, &send);
+    fx::master(score, &mut dry, &send, cycle);
     Ok(dry)
 }
