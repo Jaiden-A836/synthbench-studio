@@ -82,6 +82,59 @@ fn every_scene_renders() {
 }
 
 #[test]
+fn ambience_seeds_change_the_texture_and_the_timeline() {
+    use ambience::Kind;
+    let make = |kind, seed| ambience::generate(kind, Mood::Neutral, seed, 30.0, true);
+    for kind in [
+        Kind::Rain,
+        Kind::Forest,
+        Kind::City,
+        Kind::Ocean,
+        Kind::Fire,
+        Kind::Wind,
+    ] {
+        let scene = make(kind, "close");
+        assert_eq!(scene, make(kind, "close"));
+        let other = make(kind, "far");
+        let timeline = |score: &Score| {
+            score
+                .tracks
+                .iter()
+                .map(|t| t.notes.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(timeline(&scene), timeline(&other), "{}", kind.name());
+        assert!(scene
+            .tracks
+            .iter()
+            .any(|t| t.start > 0. || t.notes.contains("r:")));
+        scene.parse().unwrap();
+    }
+
+    // White noise used to produce identical samples for every seed.
+    let mut noise = ambience::generate(Kind::WhiteNoise, Mood::Neutral, "a", 1.0, true);
+    let audio = check(&noise);
+    assert_eq!(
+        audio,
+        synth::render(&Score::from_json(&noise.to_json().unwrap()).unwrap()).unwrap()
+    );
+    noise.noise_seed = make(Kind::WhiteNoise, "b").noise_seed;
+    assert_ne!(audio, check(&noise));
+}
+
+#[test]
+fn ambience_handles_short_clips_and_long_stereo_passes() {
+    for &kind in ambience::Kind::value_variants() {
+        for seconds in [1.0, 580.0] {
+            let score = ambience::generate(kind, Mood::Neutral, "long", seconds, true);
+            score
+                .parse()
+                .unwrap_or_else(|e| panic!("{} {seconds}: {e:#}", kind.name()));
+        }
+    }
+}
+
+#[test]
 fn every_style_composes_at_its_loudness() {
     for &style in Style::value_variants() {
         let options = Options {
