@@ -1,0 +1,29 @@
+{
+ "slug": "strengthen-weapon-impacts-improve-sfx-definition",
+ "title": "Strengthen weapon impacts and improve SFX definition",
+ "goal": "",
+ "status": "active",
+ "created": 1798509708.0793118,
+ "source": "agent",
+ "next_id": 2,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Improve transient definition and body across generated effects",
+   "state": "todo",
+   "draft": false,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [
+  {
+   "at": 1798523838.446217,
+   "text": "prompt: continue from where you've left off"
+  }
+ ],
+ "touched": [],
+ "start_head": "a56edb7f87972a0f588a33f816ca1e47e8a17119",
+ "updated": 1798523838.446283
+}
