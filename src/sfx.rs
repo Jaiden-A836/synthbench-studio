@@ -178,17 +178,17 @@ library! {
         Crossbow "crossbow" "weapon" "bolt"
             "metal f=500~700 k=.06; pluck f=70~90 k=.2 bright=.8; noise bp=1800,1.5 sweep=-3 e=.01,.15,0,.03 d=.18 at=.02",
         Pistol "pistol" "weapon" "handgun"
-            "noise d=.03 dr=4; noise lp=3500 sweep=-4 e=.001,.18,0,.05 d=.2 dr=2; boom f=70~90 k=.2; room=.35,.15",
+            "",
         Rifle "rifle" "weapon" "assault-rifle"
-            "noise d=.02 dr=5; noise lp=4500 sweep=-3 e=.001,.1,0,.02 d=.11 dr=2.5; kick f=75~90 k=.1; room=.4,.16",
+            "",
         Shotgun "shotgun" "weapon" "pump-action"
-            "noise d=.05 dr=5; brown lp=1400 sweep=-3 e=.001,.5,0,.1 d=.55 dr=2; boom f=48~60 k=.5; metal f=600 k=.05 at=.55 g=.4; metal f=800 k=.05 at=.68 g=.4; room=.5,.2",
+            "",
         Sniper "sniper" "weapon" "sharpshooter"
-            "noise hp=1500 d=.02 dr=6; noise lp=5000 sweep=-5 e=.001,.6,0,.3 d=.7 dr=2; boom f=55~65 k=.6; room=.85,.35; echo=.35,.4,.25",
+            "",
         Machinegun "machinegun" "weapon" "automatic minigun burst"
-            "noise lp=3800 sweep=-3 e=.001,.07,0,.02 d=.08 dr=3 x=8~12 every=.08 j=2; kick f=70~85 k=.07 x=8~12 every=.08; room=.35,.14",
+            "",
         Cannon "cannon" "weapon" "artillery mortar"
-            "boom f=32~42 k=1.4; brown lp=900 sweep=-3 e=.002,1.2,0,.4 d=1.3 dr=3; noise lp=3000 d=.06; room=.85,.3",
+            "",
         Reload "reload" "weapon" "magazine cock"
             "metal f=500~700 k=.05; noise hp=2000 d=.02; noise bp=1500,2 e=.02,.1,0,.02 d=.12 at=.18; metal f=800~1000 k=.06 at=.42; wood f=300 k=.04 at=.43",
         EmptyClick "empty-click" "weapon" "dry-fire"
@@ -499,7 +499,7 @@ impl Design {
             .join(" ");
         self.tracks.push(Track {
             instrument: Instrument {
-                attack: self.secs(attack),
+                attack: attack * self.time,
                 decay: self.secs(decay),
                 sustain,
                 release: self.secs(release),
@@ -508,7 +508,7 @@ impl Design {
             },
             notes,
             gain,
-            start: self.secs(start.max(0.004)) * f64::from(u8::from(start > 0.0)),
+            start: start.max(0.0) * self.time,
             ..Track::default()
         });
     }
@@ -591,13 +591,12 @@ impl Design {
 
     fn drum(&mut self, start: f64, gain: f64, kind: Drum, hz: f64, decay: f64) {
         let decay = self.secs(decay);
-        let mut instrument = drum(kind, decay, 0.5);
-        instrument.send = 1.0;
+        let instrument = drum(kind, decay, 0.5);
         self.tracks.push(Track {
             instrument,
             notes: format!("{:.2}hz:0.05", self.hz(hz)),
             gain,
-            start,
+            start: start * self.time,
             ..Track::default()
         });
     }
@@ -657,11 +656,454 @@ fn layer_from(d: &mut Design, text: &str, root: f64) {
                 instrument: shape.clone(),
                 notes: format!("{pitch:.2}hz:{length:.4}"),
                 gain,
-                start: if when > 0.0 { d.secs(when) } else { 0.0 },
+                start: when.max(0.0) * d.time,
                 ..Track::default()
             });
         }
         at += spec::number(every, || d.rng.f64());
+    }
+}
+
+/// Place a group of related layers relative to one physical event.
+fn detail(d: &mut Design, at: f64, pan: f64, text: &str) {
+    let first = d.tracks.len();
+    for part in text.split(';') {
+        layer_from(d, part.trim(), 440.0);
+    }
+    for track in &mut d.tracks[first..] {
+        track.start += at * d.time;
+        track.pan = pan;
+    }
+}
+
+/// The crack is over before the pressure wave reaches full strength.
+/// Keep the low end centred; the reports bouncing back from nearby surfaces
+/// have separate delays and lose their top end with distance.
+fn gunshot(d: &mut Design, kind: Kind) -> (Option<Reverb>, Option<Echo>) {
+    use Kind::*;
+    // Fundamental, body decay, blast bandwidth, report duration and room size.
+    let (base, ring, edge, tail, room) = match kind {
+        Pistol => (76.0, 0.34, 3900.0, 0.155, 0.31),
+        Rifle => (81.0, 0.34, 4900.0, 0.192, 0.42),
+        Shotgun => (63.0, 0.63, 2550.0, 0.41, 0.54),
+        Sniper => (68.0, 0.68, 5800.0, 0.48, 0.81),
+        Machinegun => (91.0, 0.22, 4100.0, 0.121, 0.35),
+        Cannon => (43.0, 1.45, 1750.0, 1.15, 0.85),
+        _ => unreachable!("only firearm designs"),
+    };
+    let automatic = kind == Machinegun;
+    let shots = if automatic { d.rng.usize(8..13) } else { 1 };
+    let spacing = d.range(0.072, 0.096);
+    let side = d.pick(&[-1.0, 1.]);
+    let mut at = 0.0;
+    for n in 0..shots {
+        let weight = if n == 0 { 1.0 } else { d.range(0.81, 1.02) };
+        let hz = base * d.range(0.92, 1.07);
+        let bite = edge * d.range(0.8, 1.18);
+        let core = d.tracks.len();
+        let pressure = match kind {
+            Pistol => 1.92,
+            Rifle | Machinegun => 1.57,
+            _ => 1.17,
+        };
+        // Fast, dry fracture and a noisy midrange pulse for small speakers.
+        d.noise(
+            at,
+            1.98,
+            Wave::Noise,
+            (FilterKind::Band, bite, 0.74, -1.3),
+            [0.00024, 0.022, 0.0, 0.004],
+            0.024,
+        );
+        d.noise(
+            at + 0.001,
+            2.43,
+            Wave::Noise,
+            (FilterKind::Band, bite * 0.29, 0.92, -2.8),
+            [0.001, tail * 0.54, 0.0, 0.022],
+            tail * 0.54,
+        );
+        if matches!(kind, Shotgun | Sniper | Cannon) {
+            // The long bass pulse would otherwise hide the brief tearing sound.
+            d.noise(
+                at + 0.004,
+                1.52,
+                Wave::Noise,
+                (FilterKind::Band, 3750.0, 1.05, -1.4),
+                [0.00036, 0.046, 0.0, 0.008],
+                0.05,
+            );
+        }
+        d.drum(at + 0.002, pressure, Drum::Boom, hz, ring);
+        d.layer(
+            at + 0.006,
+            0.66,
+            &[(hz * 1.62, ring * 0.52)],
+            [0.002, ring * 0.5, 0.0, 0.035],
+            Instrument {
+                slide: -8.0,
+                drive: 2.7,
+                ..osc(Wave::Sine)
+            },
+        );
+        for track in &mut d.tracks[core..] {
+            track.gain *= weight;
+            track.instrument.send = 0.17;
+        }
+        let return_time = d.range(0.014, 0.032);
+        for (start, pan, cutoff, gain) in [
+            (return_time, -0.66, 1750.0, 0.76),
+            (return_time * 1.84, 0.78, 910.0, 0.64),
+        ] {
+            d.noise(
+                at + start,
+                gain * weight,
+                Wave::Noise,
+                (FilterKind::Low, cutoff, 0.86, -2.4),
+                [0.003, tail * 0.6, 0.14, tail * 0.43],
+                tail * 0.72,
+            );
+            if let Some(reflection) = d.tracks.last_mut() {
+                reflection.pan = pan * side;
+            }
+        }
+        if automatic {
+            detail(
+                d,
+                at + 0.032,
+                side * 0.26,
+                "metal f=770~1200 k=.036 g=.19; noise bp=2600,2 d=.016 g=.26",
+            );
+            at += spacing * d.range(0.96, 1.04);
+        }
+    }
+    match kind {
+        Pistol => {
+            detail(
+                d, 0.039, side * 0.32,
+                "metal f=920~1280 k=.072 g=.23; wood f=420 k=.05 at=.012 g=.32",
+            )
+        }
+        Rifle => {
+            detail(
+                d, 0.025, side * 0.25,
+                "noise hp=2900 e=.0003,.027,0,.006 d=.03 g=.48; metal f=665~830 k=.087 g=.25",
+            )
+        }
+        Shotgun => {
+            detail(
+                d, 0.012, -side * 0.35,
+                "noise lp=4200,1,1,.01 sweep=-4 d=.19 dr=2 g=.65; pink bp=560,1.4 d=.32 g=.66",
+            );
+            detail(
+                d, 0.47, side * 0.35,
+                "metal f=510 k=.054 g=.45; noise bp=2100,2 sweep=-1 e=.013,.07,.21,.02 d=.12 g=.45; wood f=230 k=.06 at=.148 g=.49; metal f=794 k=.075 at=.155 g=.42",
+            );
+        }
+        Sniper => {
+            detail(
+                d, 0.09, side * 0.76,
+                "noise bp=3300,1.1 sweep=-2 e=.002,.16,0,.06 d=.19 g=.49; pink bp=750,1.2 e=.02,.28,0,.09 d=.31 at=.17 g=.53",
+            )
+        }
+        Cannon => {
+            detail(
+                d, 0.04, -side * 0.23,
+                "brown lp=600 sweep=-2 e=.02,.5,.35,.6 d=.76 dr=2 g=1.1; impact f=48 k=1.2 at=.07 g=.68; pink bp=580,.8 sweep=-2 e=.02,.32,.22,.45 d=.7 g=.71",
+            )
+        }
+        _ => {}
+    }
+    let echo = (kind == Sniper).then_some(Echo {
+        beats: 0.33,
+        feedback: 0.31,
+        mix: 0.17,
+    });
+    (
+        Some(Reverb {
+            room,
+            mix: 0.07 + 0.21 * room,
+            damp: 0.55,
+        }),
+        echo,
+    )
+}
+
+/// Separate contact, compression and rebound so the hit reads on both
+/// headphones and speakers that cannot reproduce the fundamental.
+fn impact(d: &mut Design, at: f64, weight: f64, hz: f64, ring: f64) {
+    let start = d.tracks.len();
+    let root = hz * d.range(0.91, 1.08);
+    d.noise(
+        at,
+        0.92 * weight,
+        Wave::Noise,
+        (FilterKind::Band, 2450.0, 0.8, -1.8),
+        [0.00035, 0.029, 0.0, 0.006],
+        0.032,
+    );
+    d.drum(at + 0.003, weight, Drum::Boom, root, ring);
+    d.noise(
+        at + 0.009,
+        1.25 * weight,
+        Wave::Noise,
+        (FilterKind::Band, 490.0, 1.05, -1.6),
+        [0.002, ring * 0.39, 0.0, 0.02],
+        ring * 0.4,
+    );
+    for track in &mut d.tracks[start..] {
+        track.instrument.send = 0.21;
+    }
+}
+
+/// Give the secondary layers their own location and attack. A centred
+/// fundamental keeps the hit intact when stereo is folded down to mono.
+fn place_layers(d: &mut Design, kind: Kind) {
+    let width = match kind.group() {
+        "ui" | "alert" => 0.09,
+        "magic" | "scifi" | "horror" => 0.48,
+        "foley" | "creature" | "movement" => 0.31,
+        _ => 0.24,
+    };
+    let mut position = d.pick(&[-1.0, 1.]);
+    for (index, track) in d.tracks.iter_mut().enumerate() {
+        let i = &mut track.instrument;
+        let textured = matches!(i.wave, Wave::Pink | Wave::Brown | Wave::Noise);
+        if index > 0
+            && track.pan == 0.
+            && i.wave != Wave::Drum
+            && (textured || track.start > 0.0 || i.wave == Wave::Modal)
+        {
+            track.pan = position * width * (0.55 + 0.45 * d.rng.f64());
+            position = -position;
+        }
+        if matches!(i.wave, Wave::Sine | Wave::Triangle)
+            && i.attack <= 0.01
+            && i.fm_depth == 0.
+            && i.ring == 0.
+        {
+            // A brief overtone gives simple electronic cues a defined onset
+            // without turning the sustained tone into a buzz.
+            i.fm_ratio = 2.;
+            i.fm_depth = 0.16 + 0.15 * d.rng.f64();
+            i.fm_decay = 0.012;
+        }
+        if textured {
+            // Let the initial grit through before the filter settles.
+            if let Some(f) = &mut i.filter {
+                if f.kind != FilterKind::High && f.env == 0.0 && i.attack <= 0.012 {
+                    f.env = if f.kind == FilterKind::Band {
+                        0.48
+                    } else {
+                        1.18
+                    };
+                    f.env_decay = 0.011 + 0.017 * d.rng.f64();
+                }
+            }
+        }
+        if i.wave == Wave::Modal && i.attack <= 0.004 {
+            i.attack *= 0.53;
+            i.bright = (i.bright * 1.18).min(1.0);
+        }
+    }
+}
+
+/// Small secondary sounds follow the action, including delayed contacts
+/// after a swing, charge or throw.
+fn accents(d: &mut Design, kind: Kind) {
+    use Kind::*;
+    let side = d.pick(&[-1.0, 1.]);
+    match kind {
+        Punch | Hit => {
+            impact(d, 0.0, 0.98, 89.0, 0.31);
+            detail(
+                d, 0.016, side * 0.23,
+                "pink bp=860,1.2 sweep=-1.8 d=.094 g=.54; wood f=244~344 k=.056 g=.34",
+            );
+        }
+        KickHit | Land | BallKick => impact(d, 0.0, 1.2, 68.0, 0.44),
+        Knife => impact(d, 0.1, 0.78, 118.0, 0.18),
+        Axe => {
+            impact(d, 0.16, 1.25, 73.0, 0.45);
+            detail(
+                d, 0.185, -0.46 * side,
+                "wood f=320~670 k=.08 x=4 every=.015~.039 j=8 g=.24",
+            );
+        }
+        Hammer => {
+            impact(d, 0.2, 1.56, 63.0, 0.68);
+            detail(
+                d, 0.21, 0.34 * side,
+                "metal f=530~640 k=.21 g=.28; pink bp=1100,1.2 sweep=-2 d=.16 g=.68",
+            );
+        }
+        Sword => {
+            detail(
+                d, 0.015, -side * 0.55,
+                "pink bp=640,1.4 sweep=3.1 e=.06,.07,0,.026 d=.14 g=.78",
+            );
+            let contact = d.tracks.iter().find(|t| t.instrument.wave == Wave::Modal).map_or(0.13, |t| t.start / d.time);
+            impact(d, contact, 0.46, 166.0, 0.19);
+            detail(
+                d, contact + 0.007, side * 0.46,
+                "bar f=1640~2100 k=.28 g=.23; noise bp=4100,2 sweep=-1 d=.067 g=.44",
+            );
+        }
+        SwordClash | MetalClang | Block => {
+            impact(d, 0.0, 0.81, 136.0, 0.27);
+            detail(
+                d, 0.018, side * 0.47,
+                "metal f=530~780 k=.43 g=.34; noise bp=4200,1.4 sweep=-2 d=.095 g=.33",
+            );
+        }
+        ArrowHit | Crossbow => impact(d, 0.0, 0.68, 117.0, 0.21),
+        Bow => {
+            detail(
+                d, 0.012, side * 0.28,
+                "wood f=185~223 k=.11 g=.58; pink bp=940,1.8 sweep=2 e=.009,.076,0,.08 d=.12 g=.45",
+            )
+        }
+        Reload => {
+            detail(
+                d, 0.12, side * 0.24,
+                "metal f=1250~1580 k=.04 g=.26; wood f=182 k=.052 at=.26 g=.56; noise bp=2400,1.3 d=.027 at=.304 g=.52",
+            )
+        }
+        EmptyClick => {
+            detail(
+                d, 0.006, 0.0,
+                "wood f=380~515 k=.04,.026 g=.42; noise bp=1400,1.6 d=.013 g=.33",
+            )
+        }
+        Unsheathe => {
+            detail(
+                d, 0.0, -0.35 * side,
+                "wood f=325 k=.065 g=.48; metal f=730 k=.083 g=.27; noise bp=4200,2 sweep=-1 e=.003,.15,0,.065 d=.17 g=.43",
+            )
+        }
+        Whip => {
+            detail(
+                d, 0.21, side * 0.34,
+                "noise bp=1400,.85 sweep=-2 d=.07 g=1.25; wood f=310 k=.053 g=.39",
+            )
+        }
+        Explosion | BigExplosion | Grenade | Fireball | Lightning | Shockwave | Thunder => {
+            let at = match kind {
+                Grenade | Fireball => 0.7,
+                Lightning => 0.05,
+                _ => 0.0,
+            };
+            let large = matches!(kind, BigExplosion | Thunder | Shockwave);
+            impact(d, at, 1.18, if large { 58.0 } else { 77.0 }, if large { 0.92 } else { 0.48 });
+            detail(
+                d, at + 0.018, side * 0.61,
+                "noise bp=1800,1.2 sweep=-3 e=.001,.18,0,.05 d=.19 g=1.15; pink bp=490,.8 sweep=-1.4 e=.01,.36,.1,.38 d=.48 g=.87",
+            );
+            detail(
+                d, at + 0.086, -side * 0.72,
+                "brown lp=840 sweep=-1 e=.015,.37,.2,.49 d=.5 g=.83; noise bp=3200,1.4 d=.09 g=.51",
+            );
+        }
+        Blaster | Plasma | Photon | Laser | ReleaseBlast | Railgun | Rocket => {
+            let at = if kind == Railgun { 0.4 } else { 0.0 };
+            let root = if matches!(kind, Laser | Photon) { 112.0 } else { 74.0 };
+            impact(d, at, 0.83, root, 0.36);
+            detail(
+                d, at + 0.012, -side * 0.42,
+                "pink bp=2700,2 sweep=-3 e=.001,.09,0,.018 d=.1 g=.49; sine fm=2.81,3,.04 f=290~430 sl=-19 d=.11 g=.27",
+            );
+        }
+        Step => {
+            detail(
+                d, 0.003, side * 0.11,
+                "wood f=116~158 k=.074,.04 g=.29; pink hp=2700 e=.009,.09,0,.018 d=.1 g=.14",
+            )
+        }
+        WoodBreak | RockBreak | GlassBreak | Crash | BatHit => impact(d, 0.0, 0.86, 88.0, 0.32),
+        Press => impact(d, 0.45, 1.0, 77.0, 0.42),
+        CarStart => {
+            detail(
+                d, 0.68, side * 0.21,
+                "wood f=145~170 k=.094 g=.36; brown bp=360,1.4 trem=33,.68 e=.019,.26,.52,.18 d=.73 g=.67",
+            )
+        }
+        Engine | Helicopter | Jet => {
+            detail(
+                d, 0.015, side * 0.32,
+                "brown bp=210~320,.85 sweep=1.3 trem=22~39,.62 e=.076,.21,.61,.19 d=.8 g=.54; pink bp=1450,1.4 sweep=1.7 e=.21,.13,.48,.2 d=.8 g=.29",
+            )
+        }
+        Dragon | Roar | Monster | Growl => {
+            detail(
+                d, 0.018, -side * 0.25,
+                "pink vowel=o bp=640,1.2 trem=36,.7 e=.04,.22,.55,.23 d=.65 g=.56; tri f=75~96 dr=3 lp=370 sl=-7 vib=29,1.4 e=.024,.24,.4,.32 d=.7 g=.39",
+            )
+        }
+        Dash | Whoosh | Slide => {
+            detail(
+                d, 0.008, -side * 0.56,
+                "pink bp=420,1.5 sweep=2.5 e=.075,.133,0,.034 d=.21 g=.75",
+            )
+        }
+        Jump => {
+            detail(
+                d, 0.002, 0.0,
+                "noise bp=1600,1.4 sweep=1.5 d=.045 g=.37; wood f=160~230 k=.056,.025 g=.31",
+            )
+        }
+        Door => {
+            if let Some(latch)=d.tracks.iter().find(|t|t.instrument.wave==Wave::Modal) {
+                detail(
+                    d, latch.start/d.time + 0.01, side * 0.27,
+                    "wood f=102~140 k=.12 g=.51; metal f=940~1260 k=.066 at=.035 g=.19",
+                );
+            }
+        }
+        Lock | Camera | Drawer | Elevator => {
+            detail(
+                d, 0.007, -side * 0.23,
+                "wood f=320~420 k=.035,.023 g=.32; metal f=1320~1460 k=.054,.03 at=.023 g=.18",
+            )
+        }
+        Flamethrower => {
+            detail(
+                d, 0.0, side * 0.15,
+                "noise bp=2300,1 sweep=-3 e=.002,.17,0,.04 d=.17 g=.85; boom f=87 k=.35 g=.63",
+            )
+        }
+        Charge | Teleport | Warp => {
+            detail(
+                d, 0.0, side * 0.33,
+                "pink bp=420,1.8 sweep=3.2 trem=11,.41 e=.06,.26,.4,.17 d=.53 g=.57",
+            )
+        }
+        Whistle | Bird | Owl | Wolf | Breath => {
+            detail(
+                d, 0.0, -side * 0.25,
+                "pink bp=1800~2600,1.5 sweep=-1.6 e=.014,.17,.12,.09 d=.24 g=.16",
+            )
+        }
+        Click | Toggle | Tick => {
+            detail(d,0.0015,0.0,
+                "wood f=315~485 k=.027,.012 g=.19; noise bp=3100,1.2 e=.0004,.008,0,.002 d=.009 g=.18");
+        }
+        Confirm | Notify | Message | Select | Coin | Collect | Gem | KeyPickup => {
+            detail(d,0.001,side*0.12,
+                "pink bp=3500,1.7 sweep=-1.4 e=.0006,.023,0,.005 d=.026 g=.18");
+        }
+        Splash | Swim => {
+            detail(d,0.042,-side*0.53,
+                "brown bp=380,1.25 sweep=1.3 e=.014,.11,.26,.083 d=.15 g=.46; noise hp=3300 e=.02,.13,0,.075 d=.16 g=.23");
+        }
+        Bubble | Drop => {
+            detail(d,0.005,side*0.16,
+                "pink bp=970,1.8 sweep=2.3 e=.001,.038,0,.013 d=.04 g=.37");
+        }
+        WarHorn | WarDrums => {
+            detail(d,0.003,side*0.21,
+                "brown bp=325,1.3 sweep=-1 e=.014,.18,.33,.21 d=.54 g=.32");
+        }
+        _ => {}
     }
 }
 
@@ -1342,7 +1784,8 @@ fn build(d: &mut Design, kind: Kind) -> (Option<Reverb>, Option<Echo>) {
 }
 
 pub fn generate(kind: Kind, mood: Mood, seed: &str) -> Score {
-    let mut rng = fastrand::Rng::with_seed(seed_from(seed) ^ seed_from(kind.name()));
+    let variation = seed_from(seed) ^ seed_from(kind.name());
+    let mut rng = fastrand::Rng::with_seed(variation);
     let character = mood.character();
     let pitch = character.pitch * (0.9 + 0.22 * rng.f64());
     let time = character.length * (0.85 + 0.3 * rng.f64());
@@ -1353,7 +1796,20 @@ pub fn generate(kind: Kind, mood: Mood, seed: &str) -> Score {
         pitch,
         time,
     };
-    let (mut reverb, echo) = build(&mut design, kind);
+    let (mut reverb, echo) = match kind {
+        Kind::Pistol
+        | Kind::Rifle
+        | Kind::Shotgun
+        | Kind::Sniper
+        | Kind::Machinegun
+        | Kind::Cannon => gunshot(&mut design, kind),
+        _ => {
+            let effects = build(&mut design, kind);
+            place_layers(&mut design, kind);
+            accents(&mut design, kind);
+            effects
+        }
+    };
     if character.space > 0.0 {
         let r = reverb.get_or_insert(Reverb {
             room: 0.5,
@@ -1365,6 +1821,7 @@ pub fn generate(kind: Kind, mood: Mood, seed: &str) -> Score {
     }
     Score {
         name: kind.name().to_owned(),
+        noise_seed: Some(variation as u32),
         bpm: 60.0,
         tracks: design.tracks,
         reverb,
