@@ -68,7 +68,7 @@ Descriptions are matched by keyword, not by a language model. Words it does not 
 
 - **Sound effects** layer transient, body and tail. Each kind has several designs; the seed picks and varies one.
 - **Music** chooses a seeded form with weighted section lengths. A piece can start on the hook, trade phrases between instruments, revisit a theme, move through new material, break down to bass and drums or end on a solo. The composer uses a functional chord progression with voice leading per section, motif-based melody, bass lines, guitar riffs, arpeggios and drum grooves with fills, swing and humanized timing. Moods set tempo, mode, brightness, density and space.
-- **Ambience** combines filtered noise beds with randomly scattered events.
+- **Ambience** uses the seed to vary background textures, busy spells and lulls. Linked sounds move across the stereo field, such as a wave breaking and washing back or a cup touching down and sliding. Noise presets stay steady.
 - **Synthesis:** PolyBLEP oscillators with unison, FM, Karplus-Strong strings, modal and additive resonators, drum synthesis, wavefolding, ring modulation, vocal formants, amplifier distortion, state-variable filters.
 - **Mastering:** chorus, echo, feedback delay network reverb, compression, BS.1770 loudness targeting and a look-ahead limiter.
 
