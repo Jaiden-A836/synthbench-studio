@@ -17,6 +17,9 @@ const MAX_VOICE_SECONDS: f64 = 60_000.0;
 #[serde(deny_unknown_fields, default)]
 pub struct Score {
     pub name: String,
+    /// Selects independent excitation noise for a generated soundscape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise_seed: Option<u32>,
     /// Beats per minute. At 60, note lengths are in seconds.
     pub bpm: f64,
     /// Level of the loudest sample in the result, 0 to 1.
@@ -43,6 +46,7 @@ impl Default for Score {
     fn default() -> Self {
         Self {
             name: "untitled".to_owned(),
+            noise_seed: None,
             bpm: 120.0,
             peak: 0.89,
             swing: 0.0,

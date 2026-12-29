@@ -83,19 +83,19 @@ library! {
         Hearth "hearth" "cozy" "log-cabin winter-cabin"
             "use=fire; wide pink bp=350,1.4 lfo=.1,1 g=.18; ev wood f=200~500 k=.06 gap=2.2 g=.12; room=.4,.16",
         Cafe "cafe" "urban" "coffee-shop coffeehouse"
-            "wide pink bp=500,.7 lfo=.4,.4 g=.3; ev saw vowel=a f=110~260 lp=1400 e=.04,.1,.5,.08 d=.14 gap=.3 g=.05 syl=3~9 step=1 pans=5; ev glass k=.25 f=2000~3800 gap=1.7 g=.07 pans=4; ev noise hp=2000 e=.3,.4,.6,.3 d=1.4 gap=11 g=.08; room=.45,.2",
+            "wide pink bp=500,.7 lfo=.4,.4 g=.3; ev pink vowel=a bp=670,1.3 trem=5,.38 f=110~260 e=.04,.1,.5,.08 d=.14 gap=.3 g=.05 syl=3~9 step=1 pans=5; ev glass k=.25 f=2000~3800 gap=1.7 g=.07 pans=4; ev noise hp=2000 e=.3,.4,.6,.3 d=1.4 gap=11 g=.08; room=.45,.2",
         Restaurant "restaurant" "urban" "dining"
-            "use=cafe; ev metal k=.15 f=1800~3200 gap=1.1 g=.04 pans=4; ev saw vowel=o f=100~220 lp=1200 d=.12 gap=.2 g=.05 syl=3~8 pans=5; room=.55,.24",
+            "use=cafe; ev metal k=.15 f=1800~3200 gap=1.1 g=.04 pans=4; ev brown vowel=o bp=410,1.2 trem=4,.4 f=100~220 d=.12 gap=.2 g=.05 syl=3~8 pans=5; room=.55,.24",
         Tavern "tavern" "cozy" "inn pub bar"
-            "use=fire; wide pink bp=420,.8 lfo=.5,.5 g=.28; ev saw vowel=a f=100~220 lp=1300 d=.16 gap=.25 g=.06 syl=3~8 step=1 pans=5; ev wood f=130~300 k=.18 gap=2 g=.14 pans=4; ev glass k=.4 f=1400~2400 gap=3.5 g=.07 pans=3; ev saw vowel=a u=5,500 f=180~260 e=.05,.3,.6,.3 d=.9 gap=9 g=.07; room=.6,.24",
+            "use=fire; wide pink bp=420,.8 lfo=.5,.5 g=.28; ev pink vowel=a bp=530,.8 trem=5,.58 f=100~220 d=.16 gap=.25 g=.06 syl=3~8 step=1 pans=5; ev wood f=130~300 k=.18 gap=2 g=.14 pans=4; ev glass k=.4 f=1400~2400 gap=3.5 g=.07 pans=3; ev pink vowel=a bp=740,.85 trem=3,.7 f=180~260 e=.05,.3,.6,.3 d=.9 gap=9 g=.07; room=.6,.24",
         Library "library" "urban" "quiet-room study-hall"
             "wide brown lp=180 g=.3; ev noise hp=3000 e=.03,.15,0,.05 d=.2 gap=4 g=.12 pans=4; ev wood f=200~400 k=.1 gap=8 g=.07 pans=3; ev wood f=1600 k=.02 gap=1 g=.03; room=.7,.25",
         Office "office" "urban" "workplace keyboard-room"
             "wide brown lp=250 g=.3; wide noise lp=1500 g=.04; ev noise hp=2800 d=.012 gap=.09 g=.08 pans=4; ev sine f=900~1100 d=.09 gap=14 g=.07 syl=2 step=4; ev wood f=300~600 k=.07 gap=3 g=.08 pans=3; room=.35,.14",
         Market "market" "urban" "bazaar crowd-market"
-            "wide pink bp=650,.6 lfo=.3,.5 g=.3; ev saw vowel=a f=120~320 lp=1800 d=.18 gap=.14 g=.07 syl=2~7 step=2 pans=6; ev wood f=200~700 k=.1 gap=1 g=.09 pans=4; ev metal k=.3 f=900~2000 gap=3 g=.05 pans=3; room=.5,.18",
+            "wide pink bp=650,.6 lfo=.3,.5 g=.3; ev pink vowel=a bp=800,1.3 trem=6,.48 f=120~320 d=.18 gap=.14 g=.07 syl=2~7 step=2 pans=6; ev wood f=200~700 k=.1 gap=1 g=.09 pans=4; ev metal k=.3 f=900~2000 gap=3 g=.05 pans=3; room=.5,.18",
         Crowd "crowd" "urban" "audience stadium"
-            "wide pink vowel=a u=7,900 lfo=.3,.3 g=.3; wide pink bp=900,.6 lfo=.45,.6 g=.3; ev saw vowel=o f=150~350 u=3,200 e=.2,.4,.6,.4 d=1 gap=2.5 g=.08 pans=4; ev clap k=.07 f=190 gap=.6 g=.04 syl=4~12 pans=5; room=.8,.32",
+            "wide pink vowel=a u=7,900 lfo=.3,.3 g=.3; wide pink bp=900,.6 lfo=.45,.6 g=.3; ev brown vowel=o bp=470,.6 trem=5,.4 e=.2,.4,.6,.4 d=1 gap=2.5 g=.08 pans=4; ev clap k=.07 f=190 gap=.6 g=.04 syl=4~12 pans=5; room=.8,.32",
         Subway "subway" "urban" "metro underground-train"
             "wide brown lp=180 lfo=.09,.6 g=.55; ev brown lp=900 trem=9,.6 e=1.5,1,.7,2 f=80 d=3.5 gap=12 g=.8; ev saw f=1800~2600 bp=2400,6 e=.4,.5,.4,.6 d=1.2 gap=14 g=.04; ev chime k=1.5 f=780 gap=16 g=.1 syl=2 step=-4; room=.85,.3",
         TrainRide "train-ride" "urban" "railway carriage"
@@ -163,6 +163,9 @@ struct Scene {
     rng: fastrand::Rng,
     seconds: f64,
     brightness: f64,
+    // Layers in the same place react to the same bursts of activity.
+    activity: Vec<(f64, f64)>,
+    base: usize,
     tracks: Vec<Track>,
 }
 
@@ -171,18 +174,76 @@ impl Scene {
         lo + self.rng.f64() * (hi - lo)
     }
 
-    /// A sustained layer for the whole scene, faded in and out.
-    fn bed(&mut self, pitch: &str, gain: f64, pan: f64, shape: Instrument) {
+    fn activity_at(&self, time: f64) -> f64 {
+        if self.activity.is_empty() {
+            return 1.0;
+        }
+        let index = self.activity.partition_point(|&(at, _)| at <= time);
+        let (start, a) = self.activity[index.saturating_sub(1)];
+        let Some(&(end, b)) = self.activity.get(index) else {
+            return a;
+        };
+        a + (b - a) * (time - start) / (end - start)
+    }
+
+    /// Keep one continuous background. Other textures can enter late,
+    /// recede for several seconds, or cross the field in separate swells.
+    fn bed(&mut self, pitch: &str, gain: f64, pan: f64, mut shape: Instrument) {
+        let anchor =
+            self.tracks.len() == self.base || self.activity.is_empty() || self.seconds < 1.0;
+        let pan = if anchor && !self.activity.is_empty() {
+            pan * 0.42
+        } else {
+            pan
+        };
         let fade = (self.seconds / 4.0).min(1.5);
+        let mut start = 0.;
+        let mut notes = Vec::new();
+        if anchor {
+            shape.attack = if self.activity.is_empty() {
+                fade
+            } else {
+                self.range(0.05, 1.0) * fade
+            };
+            shape.release = fade;
+            notes.push(format!("{pitch}:{:.3}", (self.seconds - fade).max(0.1)));
+        } else {
+            let span = self.range(2.5, 14.0).min(self.seconds);
+            start = self.range(0., 0.45 * span);
+            shape.attack = self.range(0.1, 0.38) * span;
+            shape.release = self.range(0.15, 0.48) * span;
+            let mut at = start;
+            while at + shape.release + 0.05 < self.seconds {
+                let level = (self.activity_at(at) * self.range(0.65, 1.0)).clamp(0.16, 1.);
+                let gate = self.range(0.48, 1.2) * span;
+                let gate = gate.min(self.seconds - at - shape.release);
+                notes.push(format!("{pitch}:{gate:.4}@{level:.3}"));
+                at += gate;
+                let pause = self.range(0.0, 0.7) * span;
+                if at + pause + shape.release + 0.05 >= self.seconds {
+                    break;
+                }
+                if pause > 0.001 {
+                    notes.push(format!("r:{pause:.4}"));
+                    at += pause;
+                }
+            }
+        }
+        if notes.is_empty() {
+            return;
+        }
+        if !self.activity.is_empty() {
+            if let Some(f) = &mut shape.filter {
+                f.cutoff = (f.cutoff * self.range(0.72, 1.38)).clamp(30., 16000.);
+                f.sweep += self.range(-0.8, 0.8);
+            }
+        }
+        shape.decay = 0.;
+        shape.sustain = 1.;
         self.tracks.push(Track {
-            instrument: Instrument {
-                attack: fade,
-                decay: 0.0,
-                sustain: 1.0,
-                release: fade,
-                ..shape
-            },
-            notes: format!("{pitch}:{:.3}", (self.seconds - fade).max(0.1)),
+            instrument: shape,
+            notes: notes.join(" "),
+            start,
             gain,
             pan,
             ..Track::default()
@@ -226,17 +287,18 @@ impl Scene {
         let mut notes = Vec::new();
         let mut t = 0.0;
         loop {
-            let wait = 0.01 + gap * -(1.0 - self.rng.f64()).ln();
+            let activity = self.activity_at(t);
+            let wait = 0.01 + gap * -(1.0 - self.rng.f64()).ln() / activity.clamp(0.25, 1.35);
             let syllables = event(&mut self.rng);
             let length: f64 = syllables.iter().map(|s| s.1).sum();
             t += wait + length;
             if t >= self.seconds {
                 break;
             }
-            notes.push(format!("r:{wait:.3}"));
-            let velocity = 0.2 + 0.8 * self.rng.f64().powi(2);
+            notes.push(format!("r:{wait:.6}"));
+            let velocity = ((0.28 + 0.72 * self.rng.f64().powi(2)) * activity.sqrt()).min(1.0);
             for (hz, seconds) in syllables {
-                notes.push(format!("{hz:.0}hz:{seconds:.3}@{velocity:.2}"));
+                notes.push(format!("{hz:.0}hz:{seconds:.6}@{velocity:.2}"));
             }
         }
         if notes.is_empty() {
@@ -762,6 +824,138 @@ fn build(s: &mut Scene, kind: Kind, mood: Mood, seed_key: Key) -> Option<Reverb>
     }
 }
 
+/// A foreground sound with an onset, a resonant response or a moving tail.
+/// The parts share timing, direction and distance, unlike scattered events.
+#[derive(Clone, Copy)]
+struct Part(&'static str, f64, f64, f64);
+
+#[rustfmt::skip]
+fn details(kind: Kind, alternate: bool) -> Option<(f64, f64, Part, Part)> {
+    use Kind::*;
+    // Instrument, frequency, gate and gain. A scene can have different
+    // surfaces or inhabitants on different visits.
+    Some(match kind {
+        Rain if alternate => (3.,0.04,Part("metal k=.16 lp=2200",520.,0.03,0.14),Part("sine sl=10 e=.002,.04,0,.03",860.,0.06,0.14)),
+        Rain | Drizzle => (4.,0.15,Part("noise bp=2300,1.4 e=.005,.08,0,.05",100.,0.1,0.42),Part("wood k=.14",740.,0.08,0.22)),
+        Storm if alternate => (10.,0.81,Part("brown lp=95 trem=3,.55 e=.51,.45,.78,1.5",70.,2.8,1.2),Part("pink lp=590 sweep=-2.5 e=.03,.48,.5,.8",90.,1.21,0.89)),
+        Storm | ThunderDistant => (13.,0.23,Part("pink lp=1350 sweep=-3 e=.004,.35,.08,.4",70.,0.5,0.85),Part("brown lp=165 trem=5,.56 e=.21,.55,.42,1.2",60.,1.7,1.35)),
+        Downpour => (6.,0.52,Part("noise bp=2400,.6 sweep=1 e=.15,.4,.8,.4",100.,1.4,0.56),Part("pink hp=2500 e=.1,.6,.4,.7",100.,1.5,0.29)),
+        Wind if alternate => (8.,0.35,Part("pink bp=230,4 sweep=2 e=.35,.4,.65,.8",90.,1.8,0.75),Part("wood k=.32",155.,0.09,0.2)),
+        Wind | Gale | Mountain => (7.,0.48,Part("brown bp=280,2 sweep=1.7 e=.45,.5,.9,1",80.,2.1,0.92),Part("sine sl=-4 vib=3,.4 breath=.55 e=.62,.5,.5,.7",520.,1.6,0.12)),
+        Blizzard | WinterNight => (6.,0.32,Part("noise bp=5700,2 sweep=-1 e=.25,.4,.7,.6",100.,1.45,0.31),Part("pink bp=1250,6 sweep=-2 e=.3,.3,.6,.75",100.,1.8,0.3)),
+        Snow => (9.,0.18,Part("pink hp=2500 e=.025,.16,0,.08",90.,0.22,0.13),Part("brown lp=650 e=.01,.1,0,.07",75.,0.15,0.18)),
+        Ocean if alternate => (6.,0.25,Part("brown lp=550 sweep=-1 e=.08,.48,.32,.75",75.,1.2,1.1),Part("noise hp=1750 sweep=1.4 e=.12,.6,.42,.65",100.,1.55,0.21)),
+        Ocean | Harbor => (8.,0.43,Part("pink bp=740,.6 sweep=1.5 e=.28,.3,.68,.75",80.,1.7,0.85),Part("pink hp=2600 e=.07,.45,.25,1",100.,1.7,0.32)),
+        Stream if alternate => (2.,0.082,Part("sine fm=1.42,1.4,.022 sl=9 e=.002,.04,0,.025",790.,0.042,0.13),Part("sine sl=15 e=.001,.07,0,.021",620.,0.073,0.12)),
+        Stream | Waterfall => (3.,0.09,Part("pink bp=980,.7 e=.03,.22,.3,.15",100.,0.33,0.38),Part("sine sl=17 fm=1.3,2,.04 e=.003,.08,0,.04",330.,0.085,0.12)),
+        Fire if alternate => (8.,0.18,Part("brown lp=850 sweep=-1 e=.03,.28,.32,.38",100.,0.53,0.65),Part("pink bp=1450,1.2 trem=13,.56 e=.12,.35,.7,.58",110.,0.97,0.4)),
+        Fire | Hearth => (4.,0.06,Part("wood k=.1",188.,0.05,0.44),Part("pink bp=970,.8 sweep=2 e=.05,.3,.1,.3",90.,0.54,0.5)),
+        Forest if alternate => (6.,0.11,Part("wood k=.046",550.,0.04,0.19),Part("wood k=.09",380.,0.06,0.15)),
+        Forest | Meadow | Jungle => (5.,0.26,Part("pink bp=3200,.6 trem=14,.45 e=.08,.24,.5,.24",100.,0.52,0.21),Part("noise hp=4000 e=.025,.12,.1,.2",100.,0.23,0.1)),
+        Night if alternate => (6.,0.19,Part("pink bp=5700,7 trem=46,.94 e=.012,.045,.77,.04",110.,0.17,0.11),Part("pink bp=4300,9 trem=38,.95 e=.008,.03,.8,.04",110.,0.24,0.1)),
+        Night | Frogs | Swamp => (7.,0.32,Part("tri vowel=u sl=-3 trem=21,.8 e=.03,.11,.6,.09",167.,0.32,0.105),Part("sine fm=2,1.4 sl=-4 e=.07,.1,.52,.12",124.,0.45,0.095)),
+        Desert => (6.,0.33,Part("noise hp=3800 trem=23,.45 e=.18,.4,.2,.4",100.,0.87,0.1),Part("pink bp=1500,4 sweep=-2 e=.1,.4,.15,.25",100.,0.72,0.22)),
+        Dawn | Farm => (8.,0.25,Part("sine breath=.12 sl=9 vib=23,.65 e=.01,.12,.2,.04",1280.,0.16,0.09),Part("tri sl=-6 breath=.14 e=.02,.18,.12,.07",2160.,0.24,0.08)),
+        Beehive => (3.,0.46,Part("saw bp=850,2 sl=3 trem=48,.7 e=.23,.25,.9,.33",212.,0.81,0.09),Part("tri sl=-5 fm=3,2 vib=14,.8 e=.12,.24,.5,.5",203.,0.88,0.085)),
+        Underwater => (4.,0.12,Part("brown lp=420 e=.03,.27,.2,.35",65.,0.52,0.47),Part("sine sl=13 fm=1.7,2,.06 e=.01,.18,0,.1",190.,0.24,0.13)),
+        Boat => (5.,0.17,Part("wood k=.32",124.,0.1,0.27),Part("saw bp=950,7 sl=5 vib=13,.55 nz=.13 e=.12,.21,.3,.22",102.,0.57,0.08)),
+        Cave if alternate => (10.,0.57,Part("brown bp=180,2.5 e=.43,.35,.65,.91",72.,2.05,0.75),Part("pink bp=1060,9 sweep=-1.3 e=.32,.43,.3,.63",94.,1.31,0.22)),
+        Fountain | Dripping | Cave => (4.,0.068,Part("sine sl=14 e=.001,.04,0,.024",470.,0.055,0.34),Part("tube k=.32 send=1.8",305.,0.1,0.14)),
+        City if alternate => (9.,0.45,Part("tri u=3,17 lp=520 sl=-5 e=.35,.4,.7,.6",116.,1.2,0.21),Part("noise bp=1400,.55 sweep=-2 e=.25,.45,.4,.75",90.,1.4,0.18)),
+        Subway if alternate => (10.,0.58,Part("noise hp=3200 e=.02,.23,.32,.35",90.,0.52,0.2),Part("brown bp=310,1.2 sweep=-2 e=.02,.27,.21,.26",76.,0.33,0.71)),
+        City | Subway | Construction => (9.,0.7,Part("brown lp=750 sweep=1.4 trem=13,.3 e=.44,.5,.9,.57",80.,1.8,0.81),Part("pink bp=1200,1.2 sweep=-2 e=.24,.4,.65,.8",90.,1.5,0.4)),
+        Cafe if alternate => (11.,0.22,Part("brown bp=360,2 trem=32,.36 e=.05,.15,.76,.18",102.,1.37,0.51),Part("noise hp=3200 sweep=-1.4 e=.03,.26,.42,.24",100.,1.59,0.13)),
+        Cafe | Restaurant => (7.,0.18,Part("glass k=.36",1370.,0.075,0.09),Part("noise bp=3200,.7 sweep=-1 e=.07,.25,.6,.09",100.,0.76,0.14)),
+        Tavern | Market => (5.,0.135,Part("wood k=.18",142.,0.09,0.19),Part("metal k=.26",633.,0.08,0.068)),
+        Library => (7.,0.17,Part("pink hp=2100 e=.03,.08,.4,.18",100.,0.2,0.19),Part("wood k=.08",187.,0.06,0.09)),
+        Office | Lab => (6.,0.057,Part("snap k=.04",410.,0.025,0.1),Part("wood k=.04",370.,0.045,0.13)),
+        Crowd => (8.,0.28,Part("pink vowel=o e=.2,.24,.6,.38",140.,0.9,0.38),Part("noise trem=12,.9 bp=1450,.8 e=.12,.5,.2,.42",100.,1.15,0.16)),
+        TrainRide => (9.,0.15,Part("impact k=.2",63.,0.08,0.21),Part("metal k=.15 lp=1200",287.,0.09,0.08)),
+        Airport | Airplane => (12.,0.72,Part("brown lp=220 sl=-4 e=.65,.65,.9,1",80.,2.4,0.6),Part("pink bp=800,2 sweep=-1.2 trem=19,.2 e=.5,.65,.65,.94",100.,2.1,0.25)),
+        FactoryFloor | EngineRoom => (5.,0.21,Part("impact k=.35",58.,0.12,0.35),Part("noise hp=1800 sweep=-2 e=.012,.35,.2,.24",100.,0.52,0.24)),
+        ServerRoom | Fan => return None,
+        Reactor | Starship => (7.,0.4,Part("tri ring=1.07 sl=5 lp=550 e=.2,.41,.8,.35",87.,1.4,0.14),Part("noise bp=1400,4 sweep=-2.5 e=.15,.43,.45,.6",100.,1.23,0.25)),
+        Space if alternate => (10.,0.73,Part("pink bp=3460,9 sweep=-3.2 trem=9,.45 e=.28,.45,.6,1",100.,1.45,0.16),Part("brown bp=118,3 sweep=1.2 e=.39,.4,.62,.85",90.,1.9,0.62)),
+        Space | Drone | Ethereal => (12.,1.1,Part("pink bp=950,7 sweep=2.6 e=.8,.6,.55,1.3",90.,2.65,0.23),Part("brown bp=240,5 sweep=-1.4 e=.6,.4,.85,1.2",90.,2.5,0.5)),
+        AlienPlanet | Cyberpunk => (6.,0.19,Part("pink ring=8 bp=2350,6 sweep=-2 e=.11,.12,.4,.26",100.,0.55,0.2),Part("sine fm=2.74,3 sl=7 trem=17,.7 e=.06,.2,.3,.32",326.,0.61,0.065)),
+        Vacuum => (9.,0.12,Part("rim k=.04",280.,0.04,0.08),Part("noise bp=3200,2 e=.02,.3,.15,.3",100.,0.54,0.13)),
+        Dungeon | Mine | Crypt => (8.,0.135,Part("impact k=.48",89.,0.1,0.25),Part("metal k=.58 send=1.9",375.,0.09,0.11)),
+        Volcano | Battlefield | Siege => (9.,0.36,Part("brown lp=340 sweep=-2 e=.02,.56,.32,.87",80.,1.1,0.94),Part("pink bp=1200,.7 sweep=-1 e=.05,.37,.28,.48",100.,0.93,0.39)),
+        Temple | Church | Meditation => (12.,0.38,Part("wood k=.22 send=1.8",117.,0.05,0.085),Part("pink bp=720,2 e=.32,.5,.25,.69",100.,1.2,0.085)),
+        Haunted if alternate => (11.,0.16,Part("metal k=.15 lp=680",240.,0.06,0.12),Part("wood k=.28",91.,0.08,0.17)),
+        Haunted | Tension => (8.,0.39,Part("wood k=.14",120.,0.087,0.22),Part("pink bp=600,9 sweep=1.8 trem=9,.6 e=.21,.29,.33,.55",100.,0.95,0.22)),
+        BrownNoise | PinkNoise | WhiteNoise => return None,
+    })
+}
+
+fn foreground(s: &mut Scene, kind: Kind) {
+    if s.seconds < 0.5 || !s.seconds.is_finite() {
+        return;
+    }
+    let Some((spacing, delay, first, second)) = details(kind, s.rng.bool()) else {
+        return;
+    };
+    // Reuse two stereo paths even on ten-minute renders. Each track owns
+    // a full-length mix bus, so a new track per incident would be expensive.
+    let mut paths = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    let mut ends = [[0.; 2]; 2];
+    let width = s.range(0.25, 0.88);
+    let mut at = s.range(0.03, 0.62) * spacing.min(s.seconds);
+    // Small impacts come in runs. A passing source or a long wash needs room.
+    let clustered = first.2 < 0.35 && second.2 < 0.6;
+    let mut repeats = 0;
+    let mut lane = 0;
+    let shapes = [first, second].map(|part| from_spec(part.0, &mut || s.rng.f64()));
+    while at < s.seconds {
+        let activity = s.activity_at(at);
+        if repeats == 0 {
+            lane = usize::from(s.rng.bool());
+            if clustered && s.rng.f64() < activity * 0.55 {
+                repeats = s.rng.usize(1..5);
+            }
+        }
+        let distance = (s.range(0.46, 0.95) * activity.sqrt()).min(1.0);
+        let speed = s.range(0.74, 1.32);
+        for (index, Part(_, hz, gate, _)) in [first, second].into_iter().enumerate() {
+            let start = at + index as f64 * delay * speed;
+            if index == 1 && s.rng.f64() > 0.84 {
+                continue;
+            }
+            let duration = (gate * speed).min(s.seconds - start - shapes[index].tail());
+            if duration < 0.01 {
+                continue;
+            }
+            let rest = start - ends[lane][index];
+            if rest >= 0.001 {
+                paths[lane][index].push(format!("r:{rest:.5}"));
+            }
+            paths[lane][index].push(format!("{:.1}hz:{duration:.5}@{distance:.3}", hz / speed));
+            ends[lane][index] = start + duration;
+        }
+        let gap = if repeats > 0 {
+            repeats -= 1;
+            s.range(0.04, 0.31)
+        } else {
+            spacing * s.range(0.47, 1.91) / activity.clamp(0.6, 1.4)
+        };
+        at = (at + gap).max(ends[lane][0].max(ends[lane][1]) + 0.018);
+    }
+    for (path, side) in paths.into_iter().zip([-width, width]) {
+        for (index, notes) in path.into_iter().enumerate() {
+            if notes.is_empty() {
+                continue;
+            }
+            s.tracks.push(Track {
+                instrument: shapes[index].clone(),
+                pan: if index == 0 { side } else { -side * 0.6 },
+                gain: [first.3, second.3][index],
+                notes: notes.join(" "),
+                ..Track::default()
+            });
+        }
+    }
+}
+
 pub fn generate(kind: Kind, mood: Mood, seed: &str, seconds: f64, looped: bool) -> Score {
     mix(&[kind], mood, seed, seconds, looped)
 }
@@ -769,7 +963,8 @@ pub fn generate(kind: Kind, mood: Mood, seed: &str, seconds: f64, looped: bool) 
 /// Several scenes heard at once; the first sets the room.
 pub fn mix(kinds: &[Kind], mood: Mood, seed: &str, seconds: f64, looped: bool) -> Score {
     let kind = kinds.first().copied().unwrap_or_default();
-    let mut rng = fastrand::Rng::with_seed(seed_from(seed) ^ seed_from(kind.name()));
+    let rng_seed = seed_from(seed) ^ seed_from(kind.name());
+    let mut rng = fastrand::Rng::with_seed(rng_seed);
     let character = mood.character();
     let mut modes = character.modes.clone();
     if modes.is_empty() {
@@ -789,12 +984,31 @@ pub fn mix(kinds: &[Kind], mood: Mood, seed: &str, seconds: f64, looped: bool) -
         rng,
         seconds: seconds + fade,
         brightness: character.brightness,
+        activity: Vec::new(),
+        base: 0,
         tracks: Vec::new(),
     };
-    let mut reverb = build(&mut scene, kind, mood, key);
-    for &extra in kinds.iter().skip(1) {
-        let other = build(&mut scene, extra, mood, key);
+    let mut reverb = None;
+    for current in std::iter::once(kind).chain(kinds.iter().skip(1).copied()) {
+        scene.base = scene.tracks.len();
+        scene.activity.clear();
+        if current.group() != "noise" && scene.seconds.is_finite() && scene.seconds > 0. {
+            let mut at = 0.0;
+            let mut busy = scene.rng.bool();
+            while at < scene.seconds {
+                let level = if busy {
+                    scene.range(1.0, 1.55)
+                } else {
+                    scene.range(0.22, 0.65)
+                };
+                scene.activity.push((at, level * (0.5 + character.density)));
+                at += scene.range(2.5, 15.0).min(scene.seconds * 0.45);
+                busy = !busy;
+            }
+        }
+        let other = build(&mut scene, current, mood, key);
         reverb = reverb.or(other);
+        foreground(&mut scene, current);
     }
     if let Some(r) = &mut reverb {
         r.mix = (r.mix + character.space * 0.4).min(0.6);
@@ -802,6 +1016,7 @@ pub fn mix(kinds: &[Kind], mood: Mood, seed: &str, seconds: f64, looped: bool) -
     Score {
         name: kind.name().to_owned(),
         bpm: 60.0,
+        noise_seed: Some(rng_seed as u32),
         peak: 0.8,
         loudness: Some(-23.0),
         loop_fade: fade,

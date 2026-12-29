@@ -767,7 +767,8 @@ fn schedule<'a>(score: &Score, parsed: &'a [Vec<Note>]) -> Vec<Vec<Placed<'a>>> 
                             note,
                             at: ((beat + swing) * spb + drift).max(0.0),
                             velocity: note.velocity * touch,
-                            seed: (index as u64) << 40 | (placed.len() as u64) << 8,
+                            seed: ((index as u64) << 40 | (placed.len() as u64) << 8)
+                                ^ (u64::from(score.noise_seed.unwrap_or_default()) << 16),
                         });
                     }
                     beat += note.beats;
